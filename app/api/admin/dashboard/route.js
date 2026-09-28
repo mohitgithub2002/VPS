@@ -56,6 +56,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateAdmin, unauthorized } from '@/lib/auth';
+import { todayIST } from '@/utils/date';
 import { getActiveSessionId } from '@/utils/sessionHelper';
 
 export async function GET(req) {
@@ -68,7 +69,7 @@ export async function GET(req) {
 
   // Extract query parameters for customization
   const { searchParams } = new URL(req.url);
-  const date = searchParams.get('date') || new Date().toISOString().split('T')[0]; // Default to today
+  const date = searchParams.get('date') || todayIST(); // Default to today (IST)
   const trendDays = parseInt(searchParams.get('trend_days') || '7'); // Default to 7 days
   const announcementsLimit = parseInt(searchParams.get('announcements_limit') || '5'); // Default to 5 announcements
   
@@ -77,14 +78,30 @@ export async function GET(req) {
     const activeSessionId = await getActiveSessionId();
 
     // Execute multiple queries in parallel for optimal performance
+    // Count today's attendance per status in the database instead of
+    // downloading every row (responses are capped at 1000 rows).
+    const countAttendance = (status) => {
+      const query = activeSessionId
+        ? supabase
+            .from('attendance')
+            .select('attendance_id, classrooms!inner(session_id)', { count: 'exact', head: true })
+            .eq('classrooms.session_id', activeSessionId)
+        : supabase
+            .from('attendance')
+            .select('attendance_id', { count: 'exact', head: true });
+      return query.eq('date', date).eq('status', status);
+    };
+
     const [
       studentsCountResponse,
       teachersCountResponse,
-      attendanceTodayResponse,
+      presentTodayResponse,
+      absentTodayResponse,
+      leaveTodayResponse,
       classAttendanceResponse,
       attendanceTrendResponse,
       announcementsResponse,
-      upcomingEventsResponse
+      announcementsCountResponse
     ] = await Promise.all([
       // Count students enrolled in the active session
       activeSessionId
@@ -102,17 +119,10 @@ export async function GET(req) {
         .from('teachers')
         .select('teacher_id', { count: 'exact', head: true }),
 
-      // Get today's attendance summary — scoped to active session classrooms
-      activeSessionId
-        ? supabase
-            .from('attendance')
-            .select('status, classroom_id, classrooms!inner(session_id)')
-            .eq('date', date)
-            .eq('classrooms.session_id', activeSessionId)
-        : supabase
-            .from('attendance')
-            .select('status')
-            .eq('date', date),
+      // Today's attendance counts — scoped to active session classrooms
+      countAttendance('Present'),
+      countAttendance('Absent'),
+      countAttendance('Leave'),
 
       // Get class-wise attendance overview
       supabase.rpc('get_class_attendance_summary'),
@@ -140,22 +150,9 @@ export async function GET(req) {
     const totalTeachers = teachersCountResponse.count || 0;
     
     // Process today's attendance
-    let presentCount = 0;
-    let absentCount = 0;
-    let leaveCount = 0;
-    
-    if (attendanceTodayResponse.data) {
-      attendanceTodayResponse.data.forEach(record => {
-        if (record.status === 'Present') {
-          presentCount++;
-        } else if (record.status === 'Absent') {
-          absentCount++;
-        }
-        else if (record.status === 'Leave') {
-          leaveCount++;
-        }
-      });
-    }
+    const presentCount = presentTodayResponse.count || 0;
+    const absentCount = absentTodayResponse.count || 0;
+    const leaveCount = leaveTodayResponse.count || 0;
     
     const totalAttendanceToday = presentCount + absentCount + leaveCount;
     const attendancePercentage = totalAttendanceToday > 0 
@@ -163,7 +160,6 @@ export async function GET(req) {
       : 0;
     
     // Process class attendance overview
-    console.log('Class attendance:', classAttendanceResponse);
     const classAttendance = classAttendanceResponse.data || [];
     
     // Calculate average attendance across all classes
@@ -193,7 +189,7 @@ export async function GET(req) {
     const announcements = announcementsResponse.data || [];
     
     // Calculate announcement stats
-    const totalAnnouncements = announcementsResponse.count || 0;
+    const totalAnnouncements = announcementsCountResponse.count || 0;
     let activeAnnouncements = 0;
     
     announcements.forEach(announcement => {

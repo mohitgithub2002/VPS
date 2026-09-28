@@ -18,12 +18,27 @@ const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 /**
+ * Abort any database request that takes longer than this, so a slow or
+ * unreachable database returns an error instead of leaving the app spinning.
+ */
+const REQUEST_TIMEOUT_MS = 15000;
+
+function fetchWithTimeout(input, init = {}) {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  return fetch(input, { ...init, signal });
+}
+
+/**
  * Initialize Supabase client with project credentials
  * This instance will be used throughout the application for database operations
- * 
+ *
  * @constant {SupabaseClient}
  */
-export const supabase = createClient(supabaseUrl, supabaseKey);
+export const supabase = createClient(supabaseUrl, supabaseKey, {
+  global: { fetch: fetchWithTimeout },
+  auth: { persistSession: false, autoRefreshToken: false }
+});
 
 // Log successful database connection
 console.log("Database connected successfully");

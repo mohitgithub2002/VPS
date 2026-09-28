@@ -7,7 +7,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateAdmin, unauthorized } from '@/lib/auth';
-import { getAllSessions } from '@/utils/sessionHelper';
+import { getAllSessions, clearActiveSessionCache } from '@/utils/sessionHelper';
 
 /**
  * GET /api/admin/sessions
@@ -98,6 +98,8 @@ export async function POST(req) {
       );
     }
 
+    if (is_active) clearActiveSessionCache();
+
     return NextResponse.json({
       success: true,
       message: 'Session created successfully',
@@ -187,6 +189,8 @@ export async function PUT(req) {
         { status: 500 }
       );
     }
+
+    if (is_active !== undefined) clearActiveSessionCache();
 
     return NextResponse.json({
       success: true,

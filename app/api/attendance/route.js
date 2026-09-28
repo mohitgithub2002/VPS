@@ -76,97 +76,110 @@ export async function GET(req) {
     // ---------- RESOLVE CURRENT-SESSION ENROLLMENT ----------
     // Priority 1: enrollmentId embedded in JWT (fastest, no extra query)
     // Priority 2: look up enrollment for the active session from DB
-    let enrollment;
-    let currentSession;
+    // The student name is fetched in parallel with the enrollment.
+    const enrollmentSelect = `
+      enrollment_id,
+      roll_no,
+      session_id,
+      classrooms!inner(classroom_id, class, section),
+      sessions(session_id, session_name, start_date, end_date)
+    `;
 
+    let enrollmentQuery;
     if (auth.user.enrollmentId) {
-      // Fetch the enrollment row directly by ID to get classroom info
-      const { data: enrollmentData, error: enrollmentError } = await supabase
+      enrollmentQuery = supabase
         .from('student_enrollment')
-        .select(`
-          enrollment_id,
-          roll_no,
-          session_id,
-          classrooms!inner(classroom_id, class, section)
-        `)
+        .select(enrollmentSelect)
         .eq('enrollment_id', auth.user.enrollmentId)
-        .single();
-
-      if (enrollmentError || !enrollmentData) {
-        return NextResponse.json({ success: false, message: 'Enrollment not found for student', error: 'NOT_FOUND' }, { status: 404 });
-      }
-      enrollment = enrollmentData;
-
-      // Fetch the session for this enrollment to get actual dates
-      const { data: sessionData } = await supabase
-        .from('sessions')
-        .select('session_id, session_name, start_date, end_date')
-        .eq('session_id', enrollmentData.session_id)
         .maybeSingle();
-      currentSession = sessionData;
     } else {
       // Fallback: resolve active session, then find matching enrollment
-      currentSession = await getActiveSession();
-
-      if (!currentSession) {
+      const activeSession = await getActiveSession();
+      if (!activeSession) {
         return NextResponse.json({ success: false, message: 'No active session found', error: 'NOT_FOUND' }, { status: 404 });
       }
-
-      const { data: enrollmentData, error: enrollmentError } = await supabase
+      enrollmentQuery = supabase
         .from('student_enrollment')
-        .select(`
-          enrollment_id,
-          roll_no,
-          session_id,
-          classrooms!inner(classroom_id, class, section)
-        `)
+        .select(enrollmentSelect)
         .eq('student_id', studentId)
-        .eq('session_id', currentSession.session_id)
+        .eq('session_id', activeSession.session_id)
         .maybeSingle();
-
-      if (enrollmentError || !enrollmentData) {
-        return NextResponse.json({ success: false, message: 'Enrollment not found for student in active session', error: 'NOT_FOUND' }, { status: 404 });
-      }
-      enrollment = enrollmentData;
     }
 
-    // Fetch student name separately (not tied to enrollment fetch)
-    const { data: studentData, error: studentError } = await supabase
-      .from('students')
-      .select('student_id, name')
-      .eq('student_id', studentId)
-      .single();
+    const [
+      { data: enrollment, error: enrollmentError },
+      { data: studentData, error: studentError },
+    ] = await Promise.all([
+      enrollmentQuery,
+      supabase.from('students').select('student_id, name').eq('student_id', studentId).single(),
+    ]);
 
+    if (enrollmentError || !enrollment) {
+      return NextResponse.json({ success: false, message: 'Enrollment not found for student', error: 'NOT_FOUND' }, { status: 404 });
+    }
     if (studentError) {
       if (studentError.code === 'PGRST116') {
         return NextResponse.json({ success: false, message: 'Student not found', error: 'NOT_FOUND' }, { status: 404 });
       }
       throw studentError;
     }
-    // ---------- ATTENDANCE & HOLIDAY QUERIES IN PARALLEL ----------
-    const attendancePromise = supabase
-      .from('attendance')
-      .select('attendance_id, date, status, remark')
-      .eq('enrollment_id', enrollment.enrollment_id)
-      .gte('date', startDate)
-      .lte('date', endDate)
-      .order('date');
+    const currentSession = enrollment.sessions;
 
-    // Holidays for the requested period
-    const holidayPromise = supabase
-      .from('holiday')
-      .select('holiday_id, name, start_date, end_date')
-      .lte('start_date', endDate)
-      .gte('end_date', startDate);
+    // ---------- SESSION WINDOW ----------
+    // Use the actual session start_date / end_date from the sessions table.
+    // Cap the end date at today so future days aren't counted.
+    const todayDate = new Date();
 
-    // Execute both queries concurrently
+    const sessionStartDateObj = currentSession?.start_date
+      ? new Date(currentSession.start_date)
+      : new Date(`${todayDate.getFullYear()}-04-01`); // safe fallback
+
+    const sessionEndFullObj = currentSession?.end_date
+      ? new Date(currentSession.end_date)
+      : new Date(`${todayDate.getFullYear() + 1}-03-31`);
+
+    // Don't count future days in the summary
+    const sessionEndDateObj = todayDate < sessionEndFullObj ? todayDate : sessionEndFullObj;
+
+    const sessionStartISO = sessionStartDateObj.toISOString().split('T')[0];
+    const sessionEndISO = sessionEndDateObj.toISOString().split('T')[0];
+
+    // ---------- MONTH + SESSION ATTENDANCE & HOLIDAYS IN PARALLEL ----------
     const [
       { data: attendanceRecords, error: attendanceError },
       { data: holidays, error: holidayError },
-    ] = await Promise.all([attendancePromise, holidayPromise]);
+      { data: sessionAttendance, error: sessionAttErr },
+      { data: sessionHolidays, error: sessionHolErr },
+    ] = await Promise.all([
+      supabase
+        .from('attendance')
+        .select('attendance_id, date, status, remark')
+        .eq('enrollment_id', enrollment.enrollment_id)
+        .gte('date', startDate)
+        .lte('date', endDate)
+        .order('date'),
+      supabase
+        .from('holiday')
+        .select('holiday_id, name, start_date, end_date')
+        .lte('start_date', endDate)
+        .gte('end_date', startDate),
+      supabase
+        .from('attendance')
+        .select('date, status')
+        .eq('enrollment_id', enrollment.enrollment_id)
+        .gte('date', sessionStartISO)
+        .lte('date', sessionEndISO),
+      supabase
+        .from('holiday')
+        .select('start_date, end_date')
+        .lte('start_date', sessionEndISO)
+        .gte('end_date', sessionStartISO),
+    ]);
 
     if (attendanceError) throw attendanceError;
     if (holidayError) throw holidayError;
+    if (sessionAttErr) throw sessionAttErr;
+    if (sessionHolErr) throw sessionHolErr;
 
     // Build a Set of holiday dates
     const holidayDatesSet = new Map();
@@ -240,40 +253,6 @@ export async function GET(req) {
     }
 
     // ---------------------- SESSION-WIDE SUMMARY ----------------------
-    // Use the actual session start_date / end_date from the sessions table.
-    // Cap the end date at today so future days aren't counted.
-    const todayDate = new Date();
-
-    const sessionStartDateObj = currentSession?.start_date
-      ? new Date(currentSession.start_date)
-      : new Date(`${todayDate.getFullYear()}-04-01`); // safe fallback
-
-    const sessionEndFullObj = currentSession?.end_date
-      ? new Date(currentSession.end_date)
-      : new Date(`${todayDate.getFullYear() + 1}-03-31`);
-
-    // Don't count future days in the summary
-    const sessionEndDateObj = todayDate < sessionEndFullObj ? todayDate : sessionEndFullObj;
-
-    const sessionStartISO = sessionStartDateObj.toISOString().split('T')[0];
-    const sessionEndISO = sessionEndDateObj.toISOString().split('T')[0];
-    // Fetch all attendance records within the session window
-    const { data: sessionAttendance, error: sessionAttErr } = await supabase
-      .from('attendance')
-      .select('date, status')
-      .eq('enrollment_id', enrollment.enrollment_id)
-      .gte('date', sessionStartISO)
-      .lte('date', sessionEndISO);
-    if (sessionAttErr) throw sessionAttErr;
-
-    // Fetch all holidays that overlap the session window
-    const { data: sessionHolidays, error: sessionHolErr } = await supabase
-      .from('holiday')
-      .select('start_date, end_date')
-      .lte('start_date', sessionEndISO)
-      .gte('end_date', sessionStartISO);
-    if (sessionHolErr) throw sessionHolErr;
-
     // Build lookup maps
     const sessionAttMap = new Map();
     sessionAttendance?.forEach(r => sessionAttMap.set(r.date, r.status.toLowerCase()));

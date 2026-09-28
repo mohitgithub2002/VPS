@@ -8,16 +8,42 @@
 
 import { supabase } from "@/utils/supabaseClient";
 
+// The active session changes a few times a year, but almost every request
+// resolves it. Cache it per server instance to save a DB round trip.
+const ACTIVE_SESSION_TTL_MS = 60 * 1000;
+let activeSessionCache = { value: null, expiresAt: 0 };
+
+/**
+ * Drop the cached active session (call after activating a different session).
+ */
+export function clearActiveSessionCache() {
+  activeSessionCache = { value: null, expiresAt: 0 };
+}
+
 /**
  * Get the currently active session.
- * 
+ *
  * Resolution order:
  * 1. Query for the session where is_active = true
  * 2. Fallback: ORDER BY start_date DESC LIMIT 1 (backward compat)
- * 
+ *
+ * The result is cached for 60 seconds per server instance.
+ *
  * @returns {Promise<{session_id: number, session_name: string, start_date: string, end_date: string, is_active: boolean} | null>}
  */
 export async function getActiveSession() {
+  if (activeSessionCache.value && Date.now() < activeSessionCache.expiresAt) {
+    return activeSessionCache.value;
+  }
+
+  const session = await fetchActiveSession();
+  if (session) {
+    activeSessionCache = { value: session, expiresAt: Date.now() + ACTIVE_SESSION_TTL_MS };
+  }
+  return session;
+}
+
+async function fetchActiveSession() {
   // Primary: find the session marked as active
   const { data: activeSession, error: activeError } = await supabase
     .from('sessions')

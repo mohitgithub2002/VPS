@@ -47,12 +47,21 @@ export async function GET(req) {
       enrollmentIds = enrollments.map(e => e.enrollment_id);
     }
 
-    // 2. Get all exam summaries for the student, join exam for code
-    const { data: summaries, error: summariesError } = await supabase
-      .from('exam_summary')
-      .select('exam_id, enrollment_id, total_marks, percentage, rank, grade, updated_at, exam:exam_id(exam_type:exam_type_id(code))')
-      .in('enrollment_id', enrollmentIds)
-      .order('updated_at', { ascending: false });
+    // 2. Get all exam summaries (join exam for code) and subject marks in parallel
+    const [
+      { data: summaries, error: summariesError },
+      { data: marks, error: marksError },
+    ] = await Promise.all([
+      supabase
+        .from('exam_summary')
+        .select('exam_id, enrollment_id, total_marks, percentage, rank, grade, updated_at, exam:exam_id(exam_type:exam_type_id(code))')
+        .in('enrollment_id', enrollmentIds)
+        .order('updated_at', { ascending: false }),
+      supabase
+        .from('exam_mark')
+        .select('subject_id, marks_obtained, max_marks, subject:subject_id(name)')
+        .in('enrollment_id', enrollmentIds),
+    ]);
     if (summariesError) {
       return NextResponse.json({ success: false, message: 'Failed to fetch exam summaries' }, { status: 500 });
     }
@@ -89,11 +98,7 @@ export async function GET(req) {
       };
     }
 
-    // 6. Get subject-wise average percentage (batch join for subject names)
-    const { data: marks, error: marksError } = await supabase
-      .from('exam_mark')
-      .select('subject_id, marks_obtained, max_marks, subject:subject_id(name)')
-      .in('enrollment_id', enrollmentIds);
+    // 6. Subject-wise average percentage (marks fetched above)
     if (marksError || !marks) {
       return NextResponse.json({ success: false, message: 'Failed to fetch subject marks' }, { status: 500 });
     }
