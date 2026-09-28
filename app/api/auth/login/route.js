@@ -26,7 +26,7 @@ import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { supabase } from '@/utils/supabaseClient';
 import { signJWT } from '@/lib/jwt';
-import { getActiveSessionId } from '@/utils/sessionHelper';
+import { getActiveSession } from '@/utils/sessionHelper';
 
 export async function POST(req) {
   try {
@@ -68,7 +68,8 @@ export async function POST(req) {
     }
 
     // Get the active session (cached) to prioritize the correct enrollment
-    const activeSessionId = await getActiveSessionId();
+    const activeSession = await getActiveSession();
+    const activeSessionId = activeSession?.session_id;
 
     // Get enrollments for all students with session info
     const { data: enrollments, error: enrollmentsError } = await supabase
@@ -167,7 +168,9 @@ export async function POST(req) {
       message: 'Login successful',
       data: {
         profiles,
-        activeSession: activeSession || null
+        activeSession: activeSession
+          ? { session_id: activeSession.session_id, session_name: activeSession.session_name }
+          : null
       }
     });
   } catch (error) {
