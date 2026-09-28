@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateAdmin, unauthorized } from '@/lib/auth';
+import { compareByName } from '@/utils/roster';
 
 function ok(body, status = 200) {
   return NextResponse.json({ success: true, ...body, timestamp: new Date().toISOString() }, { status });
@@ -51,12 +52,11 @@ export async function GET(req, { params }) {
         )
       `)
       .eq('classroom_id', exam.classroom_id)
-      .eq('session_id', exam.session_id)
-      .order('roll_no', { ascending: true });
+      .eq('session_id', exam.session_id);
 
     if (enrollmentError) return err('INTERNAL_ERROR', 'Failed to fetch students', 500);
 
-    // Filter to only include students who are NOT in exam_mark
+    // Filter to only include students who are NOT in exam_mark, sorted A→Z
     const studentsNotInExam = (enrollments || [])
       .filter(enrollment => !enrollmentIdsWithMarks.has(enrollment.enrollment_id))
       .map(enrollment => ({
@@ -64,7 +64,8 @@ export async function GET(req, { params }) {
         studentId: enrollment.students?.student_id || null,
         studentName: enrollment.students?.name || null,
         rollNo: enrollment.roll_no
-      }));
+      }))
+      .sort((a, b) => compareByName({ name: a.studentName, rollNo: a.rollNo }, { name: b.studentName, rollNo: b.rollNo }));
 
     return ok({ 
       data: { 

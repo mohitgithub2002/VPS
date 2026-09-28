@@ -1,7 +1,8 @@
 /**
  * Teacher's Student List API Route
  * 
- * This API endpoint retrieves a list of all students in a particular class.
+ * This API endpoint retrieves a list of all students in a particular class,
+ * sorted alphabetically by name.
  * It includes student details, enrollment information, and class details.
  * 
  * Authentication: Required (Teacher)
@@ -20,7 +21,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateUser, unauthorized } from '@/lib/auth';
-import { getActiveSessionId } from '@/utils/sessionHelper';
+import { getClassRoster } from '@/utils/roster';
 
 export async function GET(req) {
   // Authenticate teacher
@@ -53,49 +54,38 @@ export async function GET(req) {
       );
     }
 
-    // Calculate pagination range
+    // Whole class sorted A→Z (roll_no is admission order, not alphabetical),
+    // then paginated in memory — classes are small.
+    const [roster, { data: classroom, error: classroomError }] = await Promise.all([
+      getClassRoster(classroomId),
+      supabase
+        .from('classrooms')
+        .select('classroom_id, class, section, medium')
+        .eq('classroom_id', classroomId)
+        .maybeSingle()
+    ]);
+
+    if (classroomError) throw classroomError;
+    if (!classroom) {
+      return NextResponse.json(
+        { success: false, message: 'Classroom not found' },
+        { status: 404 }
+      );
+    }
+
+    const count = roster.length;
     const from = (page - 1) * limit;
-    const to = from + limit - 1;
 
-    // Fetch students with pagination
-    const { data: students, count, error } = await supabase
-      .from('student_enrollment')
-      .select(`
-        enrollment_id,
-        roll_no,
-        students!inner (
-          student_id,
-          name
-        ),
-        classrooms!inner (
-          classroom_id,
-          class,
-          section,
-          medium
-        )
-      `, { count: 'exact' })
-      .eq('classroom_id', classroomId)
-      .order('roll_no', { ascending: true })
-      .range(from, to);
-
-    if (error) throw error;
-
-    // Format the response data
-    const formattedStudents = students.map(enrollment => {
-      const student = enrollment.students;
-      const classroom = enrollment.classrooms;
-
-      return {
-        enrollmentId: enrollment.enrollment_id,
-        rollNo: enrollment.roll_no,
-        studentId: student.student_id,
-        name: student.name,
-        classId: classroom.classroom_id,
-        class: classroom.class,
-        section: classroom.section,
-        medium: classroom.medium
-      };
-    });
+    const formattedStudents = roster.slice(from, from + limit).map(student => ({
+      enrollmentId: student.enrollmentId,
+      rollNo: student.rollNo,
+      studentId: student.studentId,
+      name: student.name,
+      classId: classroom.classroom_id,
+      class: classroom.class,
+      section: classroom.section,
+      medium: classroom.medium
+    }));
 
     // Return formatted response with pagination
     return NextResponse.json({
