@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateUser, unauthorized } from '@/lib/auth';
+import { denseRanks } from '@/utils/ranking';
+import { compareByName } from '@/utils/roster';
 
 
 export async function GET(req, { params }) {
@@ -57,12 +59,14 @@ export async function GET(req, { params }) {
       };
     });
 
-    // Compose student list
+    // Compose student list. Marks not entered yet (null, not absent) are not
+    // ranked — they used to count as 0.
     const students = marksRows.map(r => {
       const info = infoMap[r.enrollment_id] || {};
       const isAbsent = r.is_absent || false;
-      const marks = isAbsent ? null : Number(r.marks_obtained);
-      const perc = isAbsent || test.max_marks <= 0 ? 0 : (Number(r.marks_obtained) / Number(test.max_marks)) * 100;
+      const isPending = !isAbsent && r.marks_obtained === null;
+      const marks = isAbsent || isPending ? null : Number(r.marks_obtained);
+      const perc = marks === null || test.max_marks <= 0 ? null : (marks / Number(test.max_marks)) * 100;
       
       return {
         studentId: info.studentId,
@@ -70,31 +74,27 @@ export async function GET(req, { params }) {
         rollNo: String(info.rollNo).padStart(4, '0'),
         marks: marks,
         maxMarks: Number(test.max_marks),
-        percentage: isAbsent ? null : Number(perc.toFixed(2)),
-        isAbsent: isAbsent
+        percentage: perc === null ? null : Number(perc.toFixed(2)),
+        isAbsent: isAbsent,
+        isPending: isPending
       };
-    }).sort((a, b) => {
-      // Sort absent students at the end
-      if (a.isAbsent && !b.isAbsent) return 1;
-      if (!a.isAbsent && b.isAbsent) return -1;
-      if (a.isAbsent && b.isAbsent) return 0;
-      // Sort by marks for present students
-      return b.marks - a.marks;
     });
 
-    // Assign ranks (ties share same rank, absent students get no rank)
-    let rank = 0;
-    let prevMarks = null;
-    students.forEach((s, idx) => {
-      if (s.isAbsent) {
-        s.rank = null; // Absent students don't get a rank
-      } else {
-        if (prevMarks === null || s.marks !== prevMarks) {
-          rank = rank + 1;
-          prevMarks = s.marks;
-        }
-        s.rank = rank;
-      }
+    // Order: ranked students by marks (ties A→Z), then pending, then absent (A→Z)
+    const group = s => (s.isAbsent ? 2 : s.isPending ? 1 : 0);
+    students.sort((a, b) =>
+      group(a) - group(b)
+      || (group(a) === 0 ? b.marks - a.marks : 0)
+      || compareByName(a, b)
+    );
+
+    // Dense ranks: equal marks share a rank (1, 1, 2); absent/pending get none
+    const ranked = students.filter(s => group(s) === 0);
+    denseRanks(ranked, s => s.marks).forEach((rank, index) => {
+      ranked[index].rank = rank;
+    });
+    students.forEach(s => {
+      if (group(s) !== 0) s.rank = null;
     });
 
     // Subject name
@@ -106,8 +106,8 @@ export async function GET(req, { params }) {
       .maybeSingle();
     if (subj) subjectName = subj.name;
 
-    // Calculate statistics excluding absent students
-    const presentStudents = students.filter(s => !s.isAbsent);
+    // Calculate statistics over students with entered marks (absent/pending excluded)
+    const presentStudents = ranked;
     const absentCount = students.filter(s => s.isAbsent).length;
     
     const testSummary = {

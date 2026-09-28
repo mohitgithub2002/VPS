@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateAdmin, unauthorized } from '@/lib/auth';
+import { denseRanks } from '@/utils/ranking';
 
 function ok(body, status = 200) {
   return NextResponse.json({ success: true, ...body, timestamp: new Date().toISOString() }, { status });
@@ -91,17 +92,20 @@ export async function PUT(req, { params }) {
       return err('MARKING_INCOMPLETE', 'Cannot generate results - marking is incomplete', 422, { totalStudents: totalEnrollments, markedStudents: completed, pendingStudents: pending, completionPercentage });
     }
 
-    // Rank present students first (higher percentage gets lower rank number)
-    presentSummaries.sort((a, b) => b.percentage - a.percentage);
-    presentSummaries.forEach((summary, index) => {
-      summary.rank = index + 1;
+    // Dense ranks on the unrounded score: equal marks share a rank (1, 1, 2).
+    // Present students first, then absent students continue after them.
+    const score = (summary) => (summary.max_marks > 0 ? summary.total_marks / summary.max_marks : 0);
+    const byScoreDesc = (a, b) => score(b) - score(a);
+
+    presentSummaries.sort(byScoreDesc);
+    denseRanks(presentSummaries, score).forEach((rank, index) => {
+      presentSummaries[index].rank = rank;
     });
 
-    // Rank absent students separately based on their percentage/marks
-    absentSummaries.sort((a, b) => b.percentage - a.percentage);
-    const presentCount = presentSummaries.length;
-    absentSummaries.forEach((summary, index) => {
-      summary.rank = presentCount + index + 1;
+    absentSummaries.sort(byScoreDesc);
+    const lastPresentRank = presentSummaries.length ? presentSummaries[presentSummaries.length - 1].rank : 0;
+    denseRanks(absentSummaries, score, lastPresentRank + 1).forEach((rank, index) => {
+      absentSummaries[index].rank = rank;
     });
 
     // Combine both lists
