@@ -12,9 +12,11 @@ function determineStatus(test, marksCount) {
 }
 
 function calculateAverage(marksArr) {
-  if (!marksArr || marksArr.length === 0) return null;
-  const total = marksArr.reduce((sum, m) => sum + Number(m.marks_obtained), 0);
-  return Number((total / marksArr.length).toFixed(2));
+  // Only marks actually entered count (not pending or absent)
+  const entered = (marksArr || []).filter(m => m.marks_obtained !== null && !m.is_absent);
+  if (entered.length === 0) return null;
+  const total = entered.reduce((sum, m) => sum + Number(m.marks_obtained), 0);
+  return Number((total / entered.length).toFixed(2));
 }
 
 export async function GET(req) {
@@ -68,15 +70,17 @@ export async function GET(req) {
 
     const testIds = tests.map(t => t.test_id);
 
-    // Fetch marks counts & averages
-    const { data: marks } = await supabase
+    // Fetch marks for these tests only (this used to download the whole
+    // table, capped at 1000 rows, so averages were wrong as well as slow)
+    const { data: marks, error: marksErr } = await supabase
       .from('daily_test_mark')
-      .select('test_id, marks_obtained');
+      .select('test_id, marks_obtained, is_absent')
+      .in('test_id', testIds);
+    if (marksErr) throw marksErr;
 
     // Organise marks per test
     const marksByTest = {};
     (marks || []).forEach(m => {
-      if (!testIds.includes(m.test_id)) return;
       marksByTest[m.test_id] = marksByTest[m.test_id] || [];
       marksByTest[m.test_id].push(m);
     });
@@ -93,11 +97,12 @@ export async function GET(req) {
     }
 
     // Students count
-    const { data: enrollmentCountData } = await supabase
+    // With head: true the count is on the response itself, not on `data`
+    const { count: enrollmentCount } = await supabase
       .from('student_enrollment')
       .select('enrollment_id', { count: 'exact', head: true })
       .eq('classroom_id', classId);
-    const studentsCount = enrollmentCountData?.count ?? 0;
+    const studentsCount = enrollmentCount ?? 0;
 
     // Compose items
     const items = tests.map(test => {

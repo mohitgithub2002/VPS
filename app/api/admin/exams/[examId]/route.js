@@ -407,11 +407,12 @@ export async function DELETE(req, { params }) {
     if (existing.is_declared) return err('EXAM_HAS_RESULTS', 'Cannot delete exam with existing student results', 409);
 
     // If any summaries exist, block deletion
-    const { data: sumCheck } = await supabase
+    // (with head: true the count is on the response itself, not on `data`)
+    const { count: summaryCount } = await supabase
       .from('exam_summary')
       .select('exam_id', { head: true, count: 'exact' })
       .eq('exam_id', examId);
-    if (sumCheck?.count > 0) return err('EXAM_HAS_RESULTS', 'Cannot delete exam with existing student results', 409);
+    if (summaryCount > 0) return err('EXAM_HAS_RESULTS', 'Cannot delete exam with existing student results', 409);
 
     const { error: delErr } = await supabase.from('exam').delete().eq('exam_id', examId);
     if (delErr) return err('INTERNAL_ERROR', 'Failed to delete exam', 500);

@@ -9,6 +9,7 @@ import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { authenticateAdmin, unauthorized } from '@/lib/auth';
 import { getActiveSessionId } from '@/utils/sessionHelper';
+import { findClassroom } from '@/utils/studentTransfer';
 
 /**
  * POST endpoint to create a new student
@@ -31,6 +32,26 @@ export async function POST(req) {
             return NextResponse.json(
                 { error: 'Missing required fields' },
                 { status: 400 }
+            );
+        }
+
+        if (!['Hindi', 'English'].includes(data.medium)) {
+            return NextResponse.json(
+                { error: 'Medium must be Hindi or English' },
+                { status: 400 }
+            );
+        }
+
+        // The student is enrolled in the active session's classroom for this
+        // class + section + medium; fail clearly if it hasn't been created
+        const activeSessionId = await getActiveSessionId();
+        const classroom = activeSessionId
+            ? await findClassroom(activeSessionId, String(data.class), String(data.section), data.medium)
+            : null;
+        if (!classroom) {
+            return NextResponse.json(
+                { error: `Class ${data.class}-${data.section} (${data.medium} medium) does not exist in the active session` },
+                { status: 422 }
             );
         }
 

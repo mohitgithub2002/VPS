@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateUser, unauthorized } from '@/lib/auth';
+import { compareByName } from '@/utils/roster';
 
 function computeGrade(marks, maxMarks) {
   if (marks === null || marks === undefined || maxMarks === 0) return null;
@@ -21,7 +22,7 @@ export async function GET(req, { params }) {
     return NextResponse.json({ success: false, message: 'Access denied. User is not a teacher.' }, { status: 403 });
   }
   const teacherId = auth.user.teacherId;
-  const { testId } = params;
+  const { testId } = await params;
   if (!testId) return NextResponse.json({ success: false, message: 'Missing testId' }, { status: 400 });
 
   try {
@@ -47,19 +48,27 @@ export async function GET(req, { params }) {
     const search = searchParams.get('search')?.toLowerCase() || '';
     const sort = (searchParams.get('sort') || 'name').toLowerCase();
 
-    // Fetch enrollments in class
-    const { data: enrollments } = await supabase
-      .from('student_enrollment')
-      .select('enrollment_id, roll_no, students(student_id, name)')
-      .eq('classroom_id', test.classroom_id);
+    // Roster = students now in the class + anyone who already has a mark for
+    // this test (e.g. moved to another section after the test)
+    const [{ data: classEnrollments, error: enrollErr }, { data: marksRows, error: marksErr }] = await Promise.all([
+      supabase
+        .from('student_enrollment')
+        .select('enrollment_id, roll_no, students!inner(student_id, name, status)')
+        .eq('classroom_id', test.classroom_id),
+      supabase
+        .from('daily_test_mark')
+        .select('enrollment_id, marks_obtained, is_absent, student_enrollment!inner(enrollment_id, roll_no, students!inner(student_id, name, status))')
+        .eq('test_id', testId)
+    ]);
+    if (enrollErr) throw enrollErr;
+    if (marksErr) throw marksErr;
 
-    const enrollmentIds = enrollments.map(e => e.enrollment_id);
-
-    // Fetch marks rows for test
-    const { data: marksRows } = await supabase
-      .from('daily_test_mark')
-      .select('enrollment_id, marks_obtained, is_absent')
-      .eq('test_id', testId);
+    const enrollmentMap = new Map();
+    for (const e of classEnrollments || []) enrollmentMap.set(e.enrollment_id, e);
+    for (const r of marksRows || []) {
+      if (!enrollmentMap.has(r.enrollment_id)) enrollmentMap.set(r.enrollment_id, r.student_enrollment);
+    }
+    const enrollments = [...enrollmentMap.values()].filter(e => e.students.status !== 'Archived');
 
     const marksMap = {};
     const absentMap = {};
@@ -103,7 +112,7 @@ export async function GET(req, { params }) {
         return b.marks - a.marks;
       }
       if (sort === 'rollno') return Number(a.rollNo) - Number(b.rollNo);
-      return a.name.localeCompare(b.name);
+      return compareByName(a, b);
     });
 
     return NextResponse.json({ success: true, data: filtered });

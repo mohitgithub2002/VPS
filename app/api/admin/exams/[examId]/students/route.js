@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateAdmin, unauthorized } from '@/lib/auth';
 import { compareByName } from '@/utils/roster';
+import { addEnrollmentToExam } from '@/utils/examRoster';
 
 function ok(body, status = 200) {
   return NextResponse.json({ success: true, ...body, timestamp: new Date().toISOString() }, { status });
@@ -106,64 +107,23 @@ export async function POST(req, { params }) {
     if (examError) return err('INTERNAL_ERROR', 'Failed to fetch exam', 500);
     if (!exam) return err('EXAM_NOT_FOUND', 'Exam not found', 404);
 
-    
-    // Get all distinct subjects for this exam from exam_mark table
-    const { data: examMarks, error: marksError } = await supabase
-      .from('exam_mark')
-      .select('subject_id, max_marks')
-      .eq('exam_id', examId);
 
-    if (marksError) return err('INTERNAL_ERROR', 'Failed to fetch exam subjects', 500);
-
-    if (!examMarks || examMarks.length === 0) {
-      return err('NO_SUBJECTS', 'No subjects found for this exam. Please add subjects first.', 404);
-    }
-
-    // Get unique subjects with their max_marks
-    const subjectMap = new Map();
-    examMarks.forEach(mark => {
-      if (!subjectMap.has(mark.subject_id)) {
-        subjectMap.set(mark.subject_id, mark.max_marks);
-      }
-    });
-
-    // Check if student already has entries for any subject
-    const { data: existingMarks, error: existingError } = await supabase
-      .from('exam_mark')
-      .select('subject_id')
-      .eq('exam_id', examId)
-      .eq('enrollment_id', enrollmentId);
-
-    if (existingError) return err('INTERNAL_ERROR', 'Failed to check existing marks', 500);
-
-    const existingSubjectIds = new Set((existingMarks || []).map(m => m.subject_id));
-    const subjectsToAdd = Array.from(subjectMap.entries()).filter(([subjectId]) => !existingSubjectIds.has(subjectId));
-
-    if (subjectsToAdd.length === 0) {
-      return err('ALREADY_EXISTS', 'Student already has entries for all subjects in this exam', 409);
-    }
-
-    // Prepare rows to insert
-    const rowsToInsert = subjectsToAdd.map(([subjectId, maxMarks]) => ({
-      exam_id: examId,
-      enrollment_id: enrollmentId,
-      subject_id: subjectId,
-      max_marks: maxMarks,
-      marks_obtained: null,
-      is_absent: false,
-      updated_at: new Date().toISOString()
-    }));
-
-    // Insert rows
-    const { data: inserted, error: insertError } = await supabase
-      .from('exam_mark')
-      .insert(rowsToInsert)
-      .select('mark_id, subject_id, max_marks');
-
-    if (insertError) {
+    // Add one empty mark row per exam subject the student doesn't have yet
+    let result;
+    try {
+      result = await addEnrollmentToExam(examId, Number(enrollmentId));
+    } catch (insertError) {
       console.error('Insert error:', insertError);
       return err('INTERNAL_ERROR', 'Failed to add student to exam marks', 500, insertError.message);
     }
+
+    if (!result.hasSubjects) {
+      return err('NO_SUBJECTS', 'No subjects found for this exam. Please add subjects first.', 404);
+    }
+    if (result.added.length === 0) {
+      return err('ALREADY_EXISTS', 'Student already has entries for all subjects in this exam', 409);
+    }
+    const subjectsToAdd = result.added.map(({ subjectId, maxMarks }) => [subjectId, maxMarks]);
 
     // Get subject names
     const subjectIds = subjectsToAdd.map(([subjectId]) => subjectId);

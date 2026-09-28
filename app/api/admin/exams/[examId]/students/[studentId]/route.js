@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateAdmin, unauthorized } from '@/lib/auth';
+import { findExamEnrollmentId } from '@/utils/examRoster';
 
 function ok(body, status = 200) {
   return NextResponse.json({ success: true, ...body, timestamp: new Date().toISOString() }, { status });
@@ -35,19 +36,16 @@ export async function DELETE(req, { params }) {
       return err('EXAM_DECLARED', 'Cannot delete students from a declared exam', 409);
     }
 
-    // Find enrollment id for student in classroom (matching existing pattern)
-    const { data: enrollment, error: enrollmentError } = await supabase
-      .from('student_enrollment')
-      .select('enrollment_id, classroom_id, session_id, students:student_id(student_id, name)')
-      .eq('student_id', studentId)
-      .eq('classroom_id', exam.classroom_id)
-      .eq('session_id', exam.session_id)
-      .maybeSingle();
+    // Find the student's enrollment through the exam roster (works even if
+    // the student has since moved to another section)
+    const enrollmentId = await findExamEnrollmentId(examId, studentId);
+    if (!enrollmentId) return err('STUDENT_NOT_FOUND', 'Student is not in this exam', 404);
 
-    if (enrollmentError) return err('INTERNAL_ERROR', 'Failed to verify enrollment', 500);
-    if (!enrollment) return err('STUDENT_NOT_FOUND', 'Student not found in this exam\'s classroom/session', 404);
-    
-    const enrollmentId = enrollment.enrollment_id;
+    const { data: student } = await supabase
+      .from('students')
+      .select('student_id, name')
+      .eq('student_id', studentId)
+      .maybeSingle();
 
     // Get all exam_mark entries for this student and exam to get subject info
     const { data: existingMarks, error: existingError } = await supabase
@@ -93,8 +91,8 @@ export async function DELETE(req, { params }) {
     return ok({
       data: {
         enrollmentId,
-        studentId: enrollment.students?.student_id || null,
-        studentName: enrollment.students?.name || null,
+        studentId: student?.student_id || null,
+        studentName: student?.name || null,
         examId,
         deletedSubjects: existingMarks.map(m => ({
           subjectId: m.subject_id,

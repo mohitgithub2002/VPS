@@ -34,14 +34,15 @@ export async function PUT(req, { params }) {
     if (!tc) return NextResponse.json({ success: false, message: 'You are not assigned to this class' }, { status: 403 });
 
     // Ensure all marks are entered
-    const { data: pendingRows, error: pendErr } = await supabase
+    // With head: true the count is on the response itself, not on `data`
+    const { count: pendingCount, error: pendErr } = await supabase
       .from('exam_mark')
       .select('mark_id', { count: 'exact', head: true })
       .eq('exam_id', examId)
       .eq('subject_id', subjectId)
       .is('marks_obtained', null);
     if (pendErr) throw pendErr;
-    if (pendingRows?.count > 0) {
+    if (pendingCount > 0) {
       return NextResponse.json({ success: false, message: 'Not all student marks have been filled' }, { status: 400 });
     }
 
