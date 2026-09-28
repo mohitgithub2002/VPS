@@ -107,6 +107,8 @@ export async function GET(req) {
  *   - 500: Server error
  */
 
+const EDITABLE_FIELDS = ['name', 'email', 'mobile', 'subject', 'address'];
+
 export async function PUT(req) {
   // Authenticate teacher
   const auth = await authenticateUser(req);
@@ -126,11 +128,16 @@ export async function PUT(req) {
   const teacherId = auth.user.teacherId;
   
   try {
-    // Get update data from request body
-    const updateData = await req.json();
+    // Only profile fields may be changed here. Writing the raw body let a
+    // `password` be stored unhashed (locking the teacher out) and allowed
+    // changing teacher_id; passwords go through /change-password.
+    const body = await req.json();
+    const updateData = Object.fromEntries(
+      Object.entries(body || {}).filter(([key]) => EDITABLE_FIELDS.includes(key))
+    );
 
     // Validate update data
-    if (!updateData || Object.keys(updateData).length === 0) {
+    if (Object.keys(updateData).length === 0) {
       return NextResponse.json(
         { success: false, message: 'No update data provided' },
         { status: 400 }

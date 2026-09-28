@@ -21,6 +21,9 @@ const classAssignmentSchema = z.object({
   })),
 });
 
+// Never select password hashes into API responses
+const TEACHER_COLUMNS = 'teacher_id, name, email, mobile, subject, address, created_at, status, archived_at, must_change_password';
+
 // Helper function to format response
 const formatResponse = (data, success = true) => {
   return NextResponse.json({
@@ -63,7 +66,7 @@ export async function GET(request) {
     // Build query
     let query = supabase
       .from('teachers')
-      .select('*', { count: 'exact' });
+      .select(TEACHER_COLUMNS, { count: 'exact' });
 
     // Apply search filter
     if (search) {

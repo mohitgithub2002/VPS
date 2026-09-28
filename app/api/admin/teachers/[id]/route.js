@@ -13,6 +13,9 @@ const teacherSchema = z.object({
   address: z.string().optional(),
 });
 
+// Never select password hashes into API responses
+const TEACHER_COLUMNS = 'teacher_id, name, email, mobile, subject, address, created_at, status, archived_at, must_change_password';
+
 // Helper function to format response
 const formatResponse = (data, success = true) => {
   return NextResponse.json({
@@ -57,7 +60,7 @@ export async function GET(request, { params }) {
     // Get teacher details
     const { data: teacher, error: teacherError } = await supabase
       .from('teachers')
-      .select('*')
+      .select(TEACHER_COLUMNS)
       .eq('teacher_id', teacherId)
       .single();
 
