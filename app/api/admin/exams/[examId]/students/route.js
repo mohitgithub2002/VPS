@@ -47,11 +47,13 @@ export async function GET(req, { params }) {
       .select(`
         enrollment_id,
         roll_no,
-        students:student_id(
+        students!inner(
           student_id,
-          name
+          name,
+          status
         )
       `)
+      .neq('students.status', 'Archived')
       .eq('classroom_id', exam.classroom_id)
       .eq('session_id', exam.session_id);
 

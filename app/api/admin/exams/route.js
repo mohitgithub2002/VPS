@@ -187,11 +187,12 @@ export async function POST(req) {
     // Seed exam_mark rows for provided subjects
     console.log('subjects', subjects);
     if (Array.isArray(subjects) && subjects.length > 0) {
-      // Get enrollments for classroom
+      // Get enrollments for classroom (archived students left out)
       const { data: enrollments } = await supabase
         .from('student_enrollment')
-        .select('enrollment_id')
-        .eq('classroom_id', classroom.classroom_id);
+        .select('enrollment_id, students!inner(status)')
+        .eq('classroom_id', classroom.classroom_id)
+        .neq('students.status', 'Archived');
 
       console.log('enrollments', enrollments);
 

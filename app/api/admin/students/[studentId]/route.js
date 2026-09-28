@@ -470,7 +470,9 @@ export async function PUT(req, { params }) {
 
 /**
  * DELETE handler for student details endpoint
- * Deletes a student record
+ * Archives the student when they have attendance, marks, fee or promotion
+ * records (status = 'Archived', hidden from class lists); otherwise deletes
+ * the student. Response data.mode is 'archived' or 'deleted'.
  */
 export async function DELETE(req, { params }) {
   // Authenticate the incoming request
@@ -493,47 +495,119 @@ export async function DELETE(req, { params }) {
     // Check if student exists
     const { data: existingStudent, error: checkError } = await supabase
       .from('students')
-      .select('student_id')
+      .select('student_id, auth_id, status')
       .eq('student_id', studentId)
-      .single();
+      .maybeSingle();
     
-    if (checkError || !existingStudent) {
+    if (checkError) throw checkError;
+    if (!existingStudent) {
       return NextResponse.json({ 
         success: false, 
         message: `Student with ID ${studentId} not found`,
         status: 404
       }, { status: 404 });
     }
-    
-    // Delete the student record (this will cascade to enrollments due to foreign key)
-    const { error: deleteError } = await supabase
+    if (existingStudent.status === 'Archived') {
+      return deleteResponse(studentId, 'archived', 'Student is already archived');
+    }
+
+    // Students with attendance, marks, fee payments or promotion history are
+    // archived, not deleted: fee_transaction has no ON DELETE CASCADE, so
+    // deleting them failed, and their records must be kept anyway.
+    if (!(await studentHasHistory(studentId))) {
+      const { error: deleteError } = await supabase
+        .from('students')
+        .delete()
+        .eq('student_id', studentId);
+
+      if (!deleteError) {
+        await deleteUnusedLogin(existingStudent.auth_id);
+        return deleteResponse(studentId, 'deleted', 'Student deleted successfully');
+      }
+      // 23503 = still referenced somewhere we don't check: archive instead
+      if (deleteError.code !== '23503') throw deleteError;
+    }
+
+    const { error: archiveError } = await supabase
       .from('students')
-      .delete()
+      .update({ status: 'Archived' })
       .eq('student_id', studentId);
-    
-    if (deleteError) throw deleteError;
-    
-    // Return success response
-    return NextResponse.json({
-      success: true,
-      data: {
-        id: studentId,
-        message: 'Student deleted successfully'
-      },
-      timestamp: new Date().toISOString()
-    });
+    if (archiveError) throw archiveError;
+
+    return deleteResponse(
+      studentId,
+      'archived',
+      'Student has records (attendance, marks or fees) so they were archived: hidden from class lists, records kept'
+    );
     
   } catch (error) {
     console.error('Admin Student Delete API error:', error);
     
-    // Return a generic error response
     return NextResponse.json(
       { 
         success: false, 
         message: 'Failed to delete student record',
+        error: { code: error?.code, details: error?.message },
         timestamp: new Date().toISOString()
       },
       { status: 500 }
     );
   }
-} 
+}
+
+function deleteResponse(studentId, mode, message) {
+  return NextResponse.json({
+    success: true,
+    data: { id: studentId, mode, message },
+    timestamp: new Date().toISOString()
+  });
+}
+
+/**
+ * True when the student has records that must be kept.
+ * Exam rows count only once marks (or absence) were entered.
+ */
+async function studentHasHistory(studentId) {
+  const { data: enrollments, error } = await supabase
+    .from('student_enrollment')
+    .select('enrollment_id')
+    .eq('student_id', studentId);
+  if (error) throw error;
+  const ids = enrollments.map(e => e.enrollment_id);
+
+  const checks = [
+    supabase.from('promotion_history').select('promotion_id').eq('student_id', studentId).limit(1)
+  ];
+  if (ids.length > 0) {
+    checks.push(
+      supabase.from('attendance').select('attendance_id').in('enrollment_id', ids).limit(1),
+      supabase.from('daily_test_mark').select('test_mark_id').in('enrollment_id', ids).limit(1),
+      supabase.from('exam_summary').select('exam_id').in('enrollment_id', ids).limit(1),
+      supabase.from('fee_transaction').select('transaction_id').in('enrollment_id', ids).limit(1),
+      supabase.from('exam_mark').select('mark_id').in('enrollment_id', ids)
+        .or('marks_obtained.not.is.null,is_absent.eq.true').limit(1)
+    );
+  }
+
+  const results = await Promise.all(checks);
+  for (const { data, error: checkError } of results) {
+    if (checkError) throw checkError;
+    if (data.length > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Remove the login (auth_data) when no other student uses it. Siblings
+ * share the parent's mobile number, so it is kept while any remain.
+ */
+async function deleteUnusedLogin(authId) {
+  if (!authId) return;
+  const { count, error } = await supabase
+    .from('students')
+    .select('student_id', { count: 'exact', head: true })
+    .eq('auth_id', authId);
+  if (error || count > 0) return;
+  const { error: deleteError } = await supabase.from('auth_data').delete().eq('auth_id', authId);
+  if (deleteError) console.error('Failed to delete unused login', deleteError);
+}

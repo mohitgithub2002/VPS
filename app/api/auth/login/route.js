@@ -46,11 +46,12 @@ export async function POST(req) {
       );
     }
 
-    // First get all students for this auth_id
+    // First get all students for this auth_id (archived = deleted by admin)
     const { data: students, error: studentsError } = await supabase
       .from('students')
       .select('student_id, status, name')
-      .eq('auth_id', authData.auth_id);
+      .eq('auth_id', authData.auth_id)
+      .neq('status', 'Archived');
 
     if (studentsError) {
       console.error('Error fetching students:', studentsError);

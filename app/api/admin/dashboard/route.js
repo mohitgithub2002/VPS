@@ -103,21 +103,23 @@ export async function GET(req) {
       announcementsResponse,
       announcementsCountResponse
     ] = await Promise.all([
-      // Count students enrolled in the active session
+      // Count students enrolled in the active session (archived excluded)
       activeSessionId
         ? supabase
             .from('student_enrollment')
-            .select('enrollment_id', { count: 'exact', head: true })
+            .select('enrollment_id, students!inner(status)', { count: 'exact', head: true })
             .eq('session_id', activeSessionId)
+            .neq('students.status', 'Archived')
         : supabase
             .from('students')
             .select('student_id', { count: 'exact', head: true })
             .eq('status', 'Active'),
 
-      // Count total teachers
+      // Count current (non-archived) teachers
       supabase
         .from('teachers')
-        .select('teacher_id', { count: 'exact', head: true }),
+        .select('teacher_id', { count: 'exact', head: true })
+        .eq('status', 'Active'),
 
       // Today's attendance counts — scoped to active session classrooms
       countAttendance('Present'),

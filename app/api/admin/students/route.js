@@ -141,7 +141,8 @@ async function getAllStudents(sessionId, medium, search, page = 1, limit = 10) {
                     section
                 )
             )
-        `, { count: 'exact' });
+        `, { count: 'exact' })
+        .neq('status', 'Archived'); // deleted students with records are archived
 
     if (sessionId) {
         query = query.eq('student_enrollment.session_id', sessionId);
@@ -206,6 +207,7 @@ async function getStudentsByClass(className, sessionId, medium, search, page = 1
                 )
             )
         `, { count: 'exact' })
+        .neq('status', 'Archived') // deleted students with records are archived
         .eq('student_enrollment.classrooms.class', className);
 
     if (sessionId) {
@@ -272,6 +274,7 @@ async function getStudentsByClassAndSection(className, section, sessionId, mediu
                 )
             )
         `, { count: 'exact' })
+        .neq('status', 'Archived') // deleted students with records are archived
         .eq('student_enrollment.classrooms.class', className)
         .eq('student_enrollment.classrooms.section', section);
 
@@ -334,6 +337,7 @@ async function getStudentByClassAndRollNo(className, rollNo, sessionId, medium) 
                 )
             )
         `, { count: 'exact' })
+        .neq('status', 'Archived') // deleted students with records are archived
         .eq('student_enrollment.classrooms.class', className)
         .eq('student_enrollment.roll_no', rollNo);
 
@@ -387,6 +391,7 @@ async function getStudentByRollNo(rollNo) {
                 )
             )
         `, { count: 'exact' })
+        .neq('status', 'Archived') // deleted students with records are archived
         .eq('student_enrollment.roll_no', rollNo)
         .single();
 }
