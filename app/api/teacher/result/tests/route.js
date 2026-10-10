@@ -2,22 +2,7 @@ import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateUser, unauthorized } from '@/lib/auth';
 import { getActiveSessionId } from '@/utils/sessionHelper';
-
-function determineStatus(test, marksCount) {
-  const today = new Date().toISOString().split('T')[0];
-  if (test.is_declared) return 'published';
-  if (marksCount > 0) return 'graded';
-  if (test.test_date <= today) return 'conducted';
-  return 'scheduled';
-}
-
-function calculateAverage(marksArr) {
-  // Only marks actually entered count (not pending or absent)
-  const entered = (marksArr || []).filter(m => m.marks_obtained !== null && !m.is_absent);
-  if (entered.length === 0) return null;
-  const total = entered.reduce((sum, m) => sum + Number(m.marks_obtained), 0);
-  return Number((total / entered.length).toFixed(2));
-}
+import { determineStatus, calculateAverage } from '@/utils/dailyTest';
 
 export async function GET(req) {
   const auth = await authenticateUser(req);
@@ -112,6 +97,7 @@ export async function GET(req) {
       return {
         id: test.test_id,
         title: test.name || `Test #${test.test_id}`,
+        subjectId: test.subject_id,
         subject: subjectNamesMap[test.subject_id] || test.subject_id,
         date: test.test_date,
         maxMarks: Number(test.max_marks),
@@ -185,6 +171,7 @@ export async function POST(req) {
     return NextResponse.json({ success: true, data: {
       id: inserted.test_id,
       title: inserted.name,
+      subjectId: inserted.subject_id,
       subject,
       date: inserted.test_date,
       maxMarks: Number(inserted.max_marks),
