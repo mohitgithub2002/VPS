@@ -4,14 +4,15 @@
  * POST /api/teacher/profile/change-password
  *
  * Request Body:
- *   { "currentPassword": string, "newPassword": string (min 6 chars) }
+ *   { "newPassword": string (min 6 chars) }
  *
+ * The current password is not asked for: the teacher is already signed in.
  * Changing the password logs the teacher out on every other device. The
  * response carries a fresh token for the device that made the change.
  *
  * Response:
  *   - 200: { success, message, data: { token } }
- *   - 400: Missing fields, weak password or wrong current password
+ *   - 400: Missing field, weak password or same as the current password
  *   - 401: Unauthorized
  *   - 403: Not a teacher
  *   - 500: Server error
@@ -43,15 +44,12 @@ export async function POST(req) {
   }
   const teacherId = auth.user.teacherId;
   try {
-    const { currentPassword, newPassword } = await req.json();
-    if (!currentPassword || !newPassword) {
-      return badRequest('Current password and new password are required');
+    const { newPassword } = await req.json();
+    if (!newPassword) {
+      return badRequest('New password is required');
     }
     if (newPassword.length < MIN_PASSWORD_LENGTH) {
       return badRequest(`New password must be at least ${MIN_PASSWORD_LENGTH} characters long`);
-    }
-    if (newPassword === currentPassword) {
-      return badRequest('New password must be different from the current password');
     }
 
     const { data: teacher, error: fetchError } = await supabase
@@ -61,8 +59,8 @@ export async function POST(req) {
       .single();
     if (fetchError) throw fetchError;
 
-    if (!teacher.password || !await bcrypt.compare(currentPassword, teacher.password)) {
-      return badRequest('Current password is incorrect');
+    if (teacher.password && await bcrypt.compare(newPassword, teacher.password)) {
+      return badRequest('New password must be different from the current password');
     }
 
     // Save the new password and bump token_version so every existing
