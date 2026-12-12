@@ -41,6 +41,14 @@ export async function POST(req) {
     return unauthorized();
   }
 
+  // Teachers have their own endpoint (their password lives in `teachers`)
+  if (auth.user.role === 'teacher') {
+    return NextResponse.json(
+      { success: false, message: 'Teachers must use /api/teacher/profile/change-password' },
+      { status: 400 }
+    );
+  }
+
   // Extract student ID from authenticated user
   const userId = auth.user.studentId;
   

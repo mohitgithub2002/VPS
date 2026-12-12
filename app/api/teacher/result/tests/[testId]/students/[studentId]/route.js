@@ -1,18 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateUser, unauthorized } from '@/lib/auth';
-
-async function getEnrollmentId(studentId, classroomId) {
-  const { data, error } = await supabase
-    .from('student_enrollment')
-    .select('enrollment_id')
-    .eq('student_id', studentId)
-    .eq('classroom_id', classroomId)
-    .limit(1)
-    .maybeSingle();
-  if (error) throw error;
-  return data?.enrollment_id || null;
-}
+import { findTestEnrollmentId } from '@/utils/examRoster';
 
 export async function PUT(req, { params }) {
   const auth = await authenticateUser(req);
@@ -22,7 +11,7 @@ export async function PUT(req, { params }) {
   }
 
   const teacherId = auth.user.teacherId;
-  const { testId, studentId } = params;
+  const { testId, studentId } = await params;
   if (!testId || !studentId) {
     return NextResponse.json({ success: false, message: 'Missing path parameters' }, { status: 400 });
   }
@@ -57,8 +46,9 @@ export async function PUT(req, { params }) {
       .maybeSingle();
     if (!tc) return NextResponse.json({ success: false, message: 'You are not assigned to this class' }, { status: 403 });
 
-    // Find enrollment id
-    const enrollmentId = await getEnrollmentId(studentId, test.classroom_id);
+    // Find enrollment id (existing mark row first, so students who moved
+    // section after the test can still be graded)
+    const enrollmentId = await findTestEnrollmentId(testId, test.classroom_id, studentId);
     if (!enrollmentId) {
       return NextResponse.json({ success: false, message: 'Student not enrolled in this class' }, { status: 404 });
     }

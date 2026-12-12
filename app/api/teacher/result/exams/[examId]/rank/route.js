@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateUser, unauthorized } from '@/lib/auth';
+import { compareByName } from '@/utils/roster';
 
 export async function GET(req, { params }) {
   const auth = await authenticateUser(req);
@@ -126,7 +127,7 @@ export async function GET(req, { params }) {
           absent: isAbsent,
           subjectMarks: subjectMarks
         };
-      });
+      }).sort(compareByName);
       return NextResponse.json({ success: true, data: { exam: {
         id: exam.exam_id,
         title: exam.exam_type?.name || `Exam #${exam.exam_id}`,
@@ -157,7 +158,7 @@ export async function GET(req, { params }) {
         absent: isAbsent,
         subjectMarks: subjectMarks
       };
-    }).sort((a, b) => a.rank - b.rank);
+    }).sort((a, b) => a.rank - b.rank || compareByName(a, b)); // tied ranks A→Z
 
     // Add students who have marks but no summary (not yet graded/ranked)
     const summaryEnrollmentIds = new Set(summaries.map(s => s.enrollment_id));
@@ -180,7 +181,8 @@ export async function GET(req, { params }) {
           absent: isAbsent,
           subjectMarks: subjectMarks
         };
-      });
+      })
+      .sort(compareByName);
 
     // Combine students with summaries and students without summaries
     const allStudents = [...students, ...studentsWithoutSummary];

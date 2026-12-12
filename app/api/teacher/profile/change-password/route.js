@@ -1,7 +1,34 @@
+/**
+ * Teacher Change Password API Route
+ *
+ * POST /api/teacher/profile/change-password
+ *
+ * Request Body:
+ *   { "newPassword": string (min 6 chars) }
+ *
+ * The current password is not asked for: the teacher is already signed in.
+ * Changing the password logs the teacher out on every other device. The
+ * response carries a fresh token for the device that made the change.
+ *
+ * Response:
+ *   - 200: { success, message, data: { token } }
+ *   - 400: Missing field, weak password or same as the current password
+ *   - 401: Unauthorized
+ *   - 403: Not a teacher
+ *   - 500: Server error
+ */
+
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
-import { authenticateUser, unauthorized } from '@/lib/auth';
+import { authenticateUser, unauthorized, clearTeacherAuthCache } from '@/lib/auth';
+import { signTeacherToken } from '@/lib/jwt';
 import bcrypt from 'bcryptjs';
+
+const MIN_PASSWORD_LENGTH = 6;
+
+function badRequest(message) {
+  return NextResponse.json({ success: false, message }, { status: 400 });
+}
 
 export async function POST(req) {
   // Authenticate teacher
@@ -17,25 +44,52 @@ export async function POST(req) {
   }
   const teacherId = auth.user.teacherId;
   try {
-    // Parse request body to get new password
     const { newPassword } = await req.json();
     if (!newPassword) {
+      return badRequest('New password is required');
+    }
+    if (newPassword.length < MIN_PASSWORD_LENGTH) {
+      return badRequest(`New password must be at least ${MIN_PASSWORD_LENGTH} characters long`);
+    }
+
+    const { data: teacher, error: fetchError } = await supabase
+      .from('teachers')
+      .select('teacher_id, name, email, password, token_version')
+      .eq('teacher_id', teacherId)
+      .single();
+    if (fetchError) throw fetchError;
+
+    if (teacher.password && await bcrypt.compare(newPassword, teacher.password)) {
+      return badRequest('New password must be different from the current password');
+    }
+
+    // Save the new password and bump token_version so every existing
+    // token (other phones, anyone who knew the old password) stops working
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    const { data: updated, error: updateError } = await supabase
+      .from('teachers')
+      .update({
+        password: hashedPassword,
+        token_version: teacher.token_version + 1,
+        must_change_password: false
+      })
+      .eq('teacher_id', teacherId)
+      .eq('token_version', teacher.token_version)
+      .select('teacher_id, name, email, token_version');
+    if (updateError) throw updateError;
+
+    if (!updated || updated.length === 0) {
       return NextResponse.json(
-        { success: false, message: 'New password is required' },
-        { status: 400 }
+        { success: false, message: 'Password was changed from another device. Please sign in again.' },
+        { status: 409 }
       );
     }
-    // Hash the new password
-    const hashedPassword = await bcrypt.hash(newPassword, 10);
-    // Update the password in teachers table
-    const { error: updateError } = await supabase
-      .from('teachers')
-      .update({ password: hashedPassword })
-      .eq('teacher_id', teacherId);
-    if (updateError) throw updateError;
+    clearTeacherAuthCache(teacherId);
+
     return NextResponse.json({
       success: true,
-      message: 'Password changed successfully'
+      message: 'Password changed successfully',
+      data: { token: signTeacherToken(updated[0]) }
     });
   } catch (error) {
     console.error('Teacher change password API error:', error);

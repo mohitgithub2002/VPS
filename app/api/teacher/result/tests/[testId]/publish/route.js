@@ -1,7 +1,7 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, after } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateUser, unauthorized } from '@/lib/auth';
-import { createAndSend } from '@/lib/notifications/index.js';
+import { createAndSendBatch } from '@/lib/notifications/index.js';
 
 export async function PUT(req, { params }) {
   const auth = await authenticateUser(req);
@@ -64,38 +64,24 @@ export async function PUT(req, { params }) {
       }))
       .filter(rec => rec.id); // Filter out any students who couldn't be mapped
 
-    // --- AMAZING THING: Dispatch notifications in the background (Fire-and-Forget) ---
-    const dispatchNotifications = async () => {
-      // Run all notification sends in parallel for max speed
-      const notificationPromises = recipients.map(rec => {
-        // Create different notification content based on student status
-        const title = `${subjectName} test results released`;
-        let body;
-        
-        if (rec.isAbsent) {
-          body = `You were marked absent for the ${testName} test.`;
-        } else {
-          body = `You scored ${rec.marks} in the ${testName} test.`;
-        }
-        
-        return createAndSend({
-          type: 'result',
-          title: title,
-          body: body,
-          recipients: [{ role: 'student', id: rec.id }],
-          data: { "screen": "Results", "params": { "testId": testId, "exam": "exam" } }
-        }).catch(err => {
-          // Catch errors for individual sends so one failure doesn't stop the others
-          console.error(`Failed to send test result notification to student ${rec.id}:`, err);
-        });
-      });
-
-      await Promise.all(notificationPromises);
-      console.log(`Finished sending ${recipients.length} test result notifications in the background for test ${testId}.`);
-    };
-
-    // We don't `await` this call. This is the key to a fast API response.
-    dispatchNotifications();
+    // Notify students after the response is sent (after() keeps the function alive until done).
+    after(async () => {
+      const title = `${subjectName} test results released`;
+      const items = recipients.map(rec => ({
+        type: 'result',
+        title,
+        body: rec.isAbsent
+          ? `You were marked absent for the ${testName} test.`
+          : `You scored ${rec.marks} in the ${testName} test.`,
+        recipients: [{ role: 'student', id: rec.id }],
+        data: { "screen": "Results", "params": { "testId": testId, "exam": "exam" } }
+      }));
+      try {
+        await createAndSendBatch(items);
+      } catch (err) {
+        console.error(`Failed to send test result notifications for test ${testId}:`, err);
+      }
+    });
 
     // Immediately return a response to the user.
     return NextResponse.json({ success: true, data: { published: true, publishedAt: now } });

@@ -6,6 +6,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateAdmin, unauthorized } from '@/lib/auth';
+import { clearActiveSessionCache } from '@/utils/sessionHelper';
 
 /**
  * POST /api/admin/sessions/activate
@@ -72,6 +73,8 @@ export async function POST(req) {
         { status: 500 }
       );
     }
+
+    clearActiveSessionCache();
 
     return NextResponse.json({
       success: true,

@@ -9,6 +9,7 @@ import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { authenticateAdmin, unauthorized } from '@/lib/auth';
 import { getActiveSessionId } from '@/utils/sessionHelper';
+import { findClassroom } from '@/utils/studentTransfer';
 
 /**
  * POST endpoint to create a new student
@@ -31,6 +32,26 @@ export async function POST(req) {
             return NextResponse.json(
                 { error: 'Missing required fields' },
                 { status: 400 }
+            );
+        }
+
+        if (!['Hindi', 'English'].includes(data.medium)) {
+            return NextResponse.json(
+                { error: 'Medium must be Hindi or English' },
+                { status: 400 }
+            );
+        }
+
+        // The student is enrolled in the active session's classroom for this
+        // class + section + medium; fail clearly if it hasn't been created
+        const activeSessionId = await getActiveSessionId();
+        const classroom = activeSessionId
+            ? await findClassroom(activeSessionId, String(data.class), String(data.section), data.medium)
+            : null;
+        if (!classroom) {
+            return NextResponse.json(
+                { error: `Class ${data.class}-${data.section} (${data.medium} medium) does not exist in the active session` },
+                { status: 422 }
             );
         }
 
@@ -76,6 +97,42 @@ export async function POST(req) {
     }
 }
 
+// Values of the student_status enum
+const STUDENT_STATUSES = ['Active', 'Paused', 'Left', 'Passed Out', 'Archived'];
+
+/**
+ * Parse the `status` query parameter of the student list.
+ * - omitted: every status except Archived (students deleted by an admin)
+ * - "all": no status filter
+ * - one or more comma-separated statuses, e.g. "Archived" or "Active,Paused"
+ *   (case-insensitive)
+ * @param {string|null} value
+ * @returns {{ filter: undefined | 'all' | string[], error?: string }}
+ */
+function parseStatusParam(value) {
+    if (!value || !value.trim()) return { filter: undefined };
+    if (value.trim().toLowerCase() === 'all') return { filter: 'all' };
+
+    const statuses = [];
+    for (const part of value.split(',')) {
+        const match = STUDENT_STATUSES.find(s => s.toLowerCase() === part.trim().toLowerCase());
+        if (!match) {
+            return { error: `Invalid status "${part.trim()}". Use one or more of: ${STUDENT_STATUSES.join(', ')}, or "all"` };
+        }
+        if (!statuses.includes(match)) statuses.push(match);
+    }
+    return { filter: statuses };
+}
+
+/**
+ * Apply a parsed status filter (see parseStatusParam) to a students query.
+ */
+function applyStatusFilter(query, statusFilter) {
+    if (statusFilter === 'all') return query;
+    if (statusFilter) return query.in('status', statusFilter);
+    return query.neq('status', 'Archived');
+}
+
 /**
  * Retrieves all students from the database
  * @param {string} sessionId - Optional session ID to filter students
@@ -83,9 +140,10 @@ export async function POST(req) {
  * @param {string} search - Optional search term to filter students
  * @param {number} page - Page number for pagination
  * @param {number} limit - Number of items per page
+ * @param {undefined|'all'|string[]} statusFilter - Parsed `status` query parameter (see parseStatusParam)
  * @returns {Promise<Object>} Supabase query result containing all students
  */
-async function getAllStudents(sessionId, medium, search, page = 1, limit = 10) {
+async function getAllStudents(sessionId, medium, search, page = 1, limit = 10, statusFilter) {
     const offset = (page - 1) * limit;
     
     let query = supabase
@@ -121,6 +179,7 @@ async function getAllStudents(sessionId, medium, search, page = 1, limit = 10) {
                 )
             )
         `, { count: 'exact' });
+    query = applyStatusFilter(query, statusFilter);
 
     if (sessionId) {
         query = query.eq('student_enrollment.session_id', sessionId);
@@ -147,9 +206,10 @@ async function getAllStudents(sessionId, medium, search, page = 1, limit = 10) {
  * @param {string} search - Optional search term to filter students
  * @param {number} page - Page number for pagination
  * @param {number} limit - Number of items per page
+ * @param {undefined|'all'|string[]} statusFilter - Parsed `status` query parameter (see parseStatusParam)
  * @returns {Promise<Object>} Supabase query result containing filtered students
  */
-async function getStudentsByClass(className, sessionId, medium, search, page = 1, limit = 20) {
+async function getStudentsByClass(className, sessionId, medium, search, page = 1, limit = 20, statusFilter) {
     const offset = (page - 1) * limit;
     
     let query = supabase
@@ -186,6 +246,7 @@ async function getStudentsByClass(className, sessionId, medium, search, page = 1
             )
         `, { count: 'exact' })
         .eq('student_enrollment.classrooms.class', className);
+    query = applyStatusFilter(query, statusFilter);
 
     if (sessionId) {
         query = query.eq('student_enrollment.session_id', sessionId);
@@ -213,9 +274,10 @@ async function getStudentsByClass(className, sessionId, medium, search, page = 1
  * @param {string} search - Optional search term to filter students
  * @param {number} page - Page number for pagination
  * @param {number} limit - Number of items per page
+ * @param {undefined|'all'|string[]} statusFilter - Parsed `status` query parameter (see parseStatusParam)
  * @returns {Promise<Object>} Supabase query result containing filtered students
  */
-async function getStudentsByClassAndSection(className, section, sessionId, medium, search, page = 1, limit = 20) {
+async function getStudentsByClassAndSection(className, section, sessionId, medium, search, page = 1, limit = 20, statusFilter) {
     const offset = (page - 1) * limit;
     
     let query = supabase
@@ -253,6 +315,7 @@ async function getStudentsByClassAndSection(className, section, sessionId, mediu
         `, { count: 'exact' })
         .eq('student_enrollment.classrooms.class', className)
         .eq('student_enrollment.classrooms.section', section);
+    query = applyStatusFilter(query, statusFilter);
 
     if (sessionId) {
         query = query.eq('student_enrollment.session_id', sessionId);
@@ -277,9 +340,10 @@ async function getStudentsByClassAndSection(className, section, sessionId, mediu
  * @param {string} rollNo - The roll number of the student
  * @param {string} sessionId - The session ID to filter student
  * @param {string} medium - The medium to filter student
+ * @param {undefined|'all'|string[]} statusFilter - Parsed `status` query parameter (see parseStatusParam)
  * @returns {Promise<Object>} Supabase query result containing single student data
  */
-async function getStudentByClassAndRollNo(className, rollNo, sessionId, medium) {
+async function getStudentByClassAndRollNo(className, rollNo, sessionId, medium, statusFilter) {
     let query = supabase
         .from('students')
         .select(`
@@ -315,6 +379,7 @@ async function getStudentByClassAndRollNo(className, rollNo, sessionId, medium) 
         `, { count: 'exact' })
         .eq('student_enrollment.classrooms.class', className)
         .eq('student_enrollment.roll_no', rollNo);
+    query = applyStatusFilter(query, statusFilter);
 
     if (sessionId) {
         query = query.eq('student_enrollment.session_id', sessionId);
@@ -330,10 +395,11 @@ async function getStudentByClassAndRollNo(className, rollNo, sessionId, medium) 
 /**
  * Retrieves a single student by roll number
  * @param {string} rollNo - The roll number of the student
+ * @param {undefined|'all'|string[]} statusFilter - Parsed `status` query parameter (see parseStatusParam)
  * @returns {Promise<Object>} Supabase query result containing single student data
  */
-async function getStudentByRollNo(rollNo) {
-    return await supabase
+async function getStudentByRollNo(rollNo, statusFilter) {
+    const query = supabase
         .from('students')
         .select(`
             student_id,
@@ -366,8 +432,8 @@ async function getStudentByRollNo(rollNo) {
                 )
             )
         `, { count: 'exact' })
-        .eq('student_enrollment.roll_no', rollNo)
-        .single();
+        .eq('student_enrollment.roll_no', rollNo);
+    return await applyStatusFilter(query, statusFilter).single();
 }
 
 /**
@@ -379,6 +445,9 @@ async function getStudentByRollNo(rollNo) {
  * - sessionId: Filter students by academic session ID
  * - medium: Filter students by medium
  * - search: Search term to filter students by name, roll number, email, mobile, etc.
+ * - status: Student status. Omitted = everyone except Archived; "all" = every
+ *   status; or one or more comma-separated values, e.g. "Archived" or
+ *   "Active,Paused" (Active, Paused, Left, Passed Out, Archived)
  * - page: Page number for pagination
  * - limit: Number of items per page
  * 
@@ -393,19 +462,29 @@ export async function GET(req) {
         return unauthorized();
     }
 
-    try {
-        // Extract query parameters from URL
-        const { searchParams } = new URL(req.url);
-        const className = searchParams.get('class') || searchParams.get('className');
-        const section = searchParams.get('section');
-        const rollNo = searchParams.get('rollNo');
-        const medium = searchParams.get('medium');
-        const search = searchParams.get('search');
-        const page = parseInt(searchParams.get('page') || '1');
-        const limit = parseInt(searchParams.get('limit') || '50');
+    // Extract query parameters from URL (outside the try so the error
+    // response below can echo them)
+    const { searchParams } = new URL(req.url);
+    const className = searchParams.get('class') || searchParams.get('className');
+    const section = searchParams.get('section');
+    const rollNo = searchParams.get('rollNo');
+    const medium = searchParams.get('medium');
+    const search = searchParams.get('search');
+    const status = searchParams.get('status');
+    const page = parseInt(searchParams.get('page') || '1');
+    const limit = parseInt(searchParams.get('limit') || '50');
+    let sessionId = searchParams.get('sessionId');
 
+    const { filter: statusFilter, error: statusError } = parseStatusParam(status);
+    if (statusError) {
+        return NextResponse.json(
+            { success: false, error: statusError },
+            { status: 400 }
+        );
+    }
+
+    try {
         // Resolve session: use provided sessionId, or auto-resolve to active session
-        let sessionId = searchParams.get('sessionId');
         if (!sessionId) {
             sessionId = await getActiveSessionId();
         }
@@ -415,9 +494,9 @@ export async function GET(req) {
         // Determine which query to execute based on provided parameters
         if (rollNo) {
             if (className) {
-                result = await getStudentByClassAndRollNo(className, rollNo, sessionId, medium);
+                result = await getStudentByClassAndRollNo(className, rollNo, sessionId, medium, statusFilter);
             } else {
-                result = await getStudentByRollNo(rollNo);
+                result = await getStudentByRollNo(rollNo, statusFilter);
             }
             
             // Handle the case when no student is found
@@ -428,11 +507,11 @@ export async function GET(req) {
                 );
             }
         } else if (className && section) {
-            result = await getStudentsByClassAndSection(className, section, sessionId, medium, search, page, limit);
+            result = await getStudentsByClassAndSection(className, section, sessionId, medium, search, page, limit, statusFilter);
         } else if (className) {
-            result = await getStudentsByClass(className, sessionId, medium, search, page, limit);
+            result = await getStudentsByClass(className, sessionId, medium, search, page, limit, statusFilter);
         } else {
-            result = await getAllStudents(sessionId, medium, search, page, limit);
+            result = await getAllStudents(sessionId, medium, search, page, limit, statusFilter);
         }
 
         const { data, error, count } = result;
@@ -513,7 +592,8 @@ export async function GET(req) {
                     section: section,
                     sessionId: sessionId,
                     medium: medium,
-                    search: search
+                    search: search,
+                    status: status || null
                 }
             },
             timestamp: new Date().toISOString()
@@ -539,7 +619,8 @@ export async function GET(req) {
                     section: section,
                     sessionId: sessionId,
                     medium: medium,
-                    search: search
+                    search: search,
+                    status: status || null
                 }
             },
             timestamp: new Date().toISOString()

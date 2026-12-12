@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateAdmin, unauthorized } from '@/lib/auth';
+import { findExamEnrollmentId } from '@/utils/examRoster';
 
 function ok(body, status = 200) {
   return NextResponse.json({ success: true, ...body, timestamp: new Date().toISOString() }, { status });
@@ -29,15 +30,10 @@ export async function PUT(req, { params }) {
     if (!exam) return err('EXAM_NOT_FOUND', 'Exam not found', 404);
     
 
-    // Find enrollment id for student in classroom
-    const { data: enr } = await supabase
-      .from('student_enrollment')
-      .select('enrollment_id')
-      .eq('student_id', studentId)
-      .eq('classroom_id', exam.classroom_id)
-      .maybeSingle();
-    if (!enr) return err('STUDENT_NOT_FOUND', 'Student not found in exam', 404);
-    const enrollmentId = enr.enrollment_id;
+    // Find the student's enrollment through the exam roster (works even if
+    // the student has since moved to another section)
+    const enrollmentId = await findExamEnrollmentId(examId, studentId);
+    if (!enrollmentId) return err('STUDENT_NOT_FOUND', 'Student not found in exam', 404);
 
     // Update marks per subject
     for (const s of subjectResults) {

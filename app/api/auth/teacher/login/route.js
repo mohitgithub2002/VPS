@@ -16,36 +16,46 @@
  * @returns {boolean} response.success - Whether the request was successful
  * @returns {Object} response.data - Response payload on success
  * @returns {string} response.data.token - JWT token for authentication
- * @returns {Object} response.data.user - User information
+ * @returns {Object} response.data.user - User information (includes mustChangePassword)
  * @returns {number} response.status - HTTP status code
  * 
  * @throws {Error} 401 - Invalid credentials
+ * @throws {Error} 403 - Account archived
  * @throws {Error} 500 - Internal server error
  */
 
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { supabase } from '@/utils/supabaseClient';
-import { signJWT } from '@/lib/jwt';
+import { signTeacherToken } from '@/lib/jwt';
 
 export async function POST(req) {
   try {
     const { teacherId, password } = await req.json();
 
+    if (!teacherId || !password) {
+      return NextResponse.json(
+        { success: false, data: { message: 'Employee ID and password are required' }, status: 400 },
+        { status: 400 }
+      );
+    }
+
     // Query the teachers table to find the teacher with the given employee ID
     const { data: teacher, error } = await supabase
       .from('teachers')
-      .select('*')
+      .select('teacher_id, name, email, mobile, subject, password, token_version, must_change_password, status')
       .eq('teacher_id', teacherId)
-      .single();
+      .maybeSingle();
 
-    // If no teacher found, return unauthorized
-    if (error || !teacher) {
+    if (error) throw error;
+
+    // Same message for unknown ID and wrong password
+    if (!teacher || !teacher.password || !await bcrypt.compare(password, teacher.password)) {
       return NextResponse.json(
         { 
           success: false, 
           data: { 
-            message: 'Invalid employee ID or ' 
+            message: 'Invalid employee ID or password' 
           },
           status: 401 
         },
@@ -53,27 +63,16 @@ export async function POST(req) {
       );
     }
 
-    // Check if password is missing or doesn't match
-    if (!teacher.password || !await bcrypt.compare(password, teacher.password)) {
+    // Archived teachers keep their records but can no longer sign in
+    if (teacher.status !== 'Active') {
       return NextResponse.json(
-        { 
-          success: false, 
-          data: { 
-            message: 'Invalid  password' 
-          },
-          status: 401 
-        },
-        { status: 401 }
+        { success: false, data: { message: 'This account has been archived. Please contact the school admin.' }, status: 403 },
+        { status: 403 }
       );
     }
 
     // Generate JWT token with teacher information
-    const token = signJWT({
-      teacherId: teacher.teacher_id,
-      name: teacher.name,
-      email: teacher.email,
-      role: 'teacher'
-    });
+    const token = signTeacherToken(teacher);
 
     // Return successful response with token and user data
     return NextResponse.json({
@@ -85,7 +84,9 @@ export async function POST(req) {
           name: teacher.name,
           department: teacher.subject || '',
           role: 'teacher',
-          mobileNumber: teacher.phone_no || ''
+          mobileNumber: teacher.mobile || '',
+          // true while the teacher still uses the default password
+          mustChangePassword: !!teacher.must_change_password
         }
       },
       status: 200

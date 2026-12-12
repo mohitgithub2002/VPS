@@ -33,7 +33,8 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateAdmin, unauthorized } from '@/lib/auth';
-import { resolveSessionId } from '@/utils/sessionHelper';
+import { resolveSessionId, getActiveSessionId } from '@/utils/sessionHelper';
+import { findClassroom, transferEnrollment } from '@/utils/studentTransfer';
 
 /**
  * GET handler for student details endpoint
@@ -327,6 +328,13 @@ export async function PUT(req, { params }) {
     // Parse request body
     const body = await req.json();
 
+    if (body.medium && !['Hindi', 'English'].includes(body.medium)) {
+      return NextResponse.json({ 
+        success: false, 
+        message: "Medium must be Hindi or English" 
+      }, { status: 400 });
+    }
+
     // Validate date format if provided
     if (body.dob) {
       const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
@@ -353,16 +361,42 @@ export async function PUT(req, { params }) {
       }, { status: 404 });
     }
     
-    // Get current enrollment for the student
-    const { data: enrollment, error: enrollmentError } = await supabase
+    // Current enrollment: the active session's, else the most recent one
+    const activeSessionId = await getActiveSessionId();
+    const { data: enrollments, error: enrollmentError } = await supabase
       .from('student_enrollment')
-      .select('enrollment_id, classroom_id, classrooms:classroom_id(class, section)')
+      .select('enrollment_id, classroom_id, session_id, created_at, classrooms:classroom_id(classroom_id, class, section, medium)')
       .eq('student_id', studentId)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single();
+      .order('created_at', { ascending: false });
     
-    if (enrollmentError && enrollmentError.code !== 'PGRST116') throw enrollmentError;
+    if (enrollmentError) throw enrollmentError;
+    const enrollment = enrollments.find(e => e.session_id === activeSessionId) || enrollments[0] || null;
+
+    // Work out the target classroom before changing anything, so a missing
+    // class doesn't leave a half-applied update. The classroom decides the
+    // medium the teacher app shows, so a medium-only change must move the
+    // student too (it used to update students.medium only).
+    let targetClassroom = null;
+    if (enrollment) {
+      const current = enrollment.classrooms;
+      const target = {
+        class: body.class ? String(body.class) : current.class,
+        section: body.section ? String(body.section) : current.section,
+        medium: body.medium || current.medium
+      };
+      const changed = target.class !== current.class || target.section !== current.section || target.medium !== current.medium;
+
+      if (changed) {
+        targetClassroom = await findClassroom(enrollment.session_id, target.class, target.section, target.medium);
+        if (!targetClassroom) {
+          return NextResponse.json({
+            success: false,
+            message: `Class ${target.class}-${target.section} (${target.medium} medium) does not exist in this session. Create the class first.`
+          }, { status: 422 });
+        }
+        if (targetClassroom.classroom_id === enrollment.classroom_id) targetClassroom = null;
+      }
+    }
     
     // Prepare updates for student and enrollment
     const studentUpdates = {};
@@ -380,6 +414,8 @@ export async function PUT(req, { params }) {
     if (body.nicId) studentUpdates.nic_id = body.nicId;
     if (body.caste) studentUpdates.caste = body.caste;
     if (body.sr_no) studentUpdates.sr_no = body.sr_no;
+    // Keep students.medium in step with the classroom
+    if (enrollment) studentUpdates.medium = (targetClassroom || enrollment.classrooms).medium;
     
     // Update student record if there are changes
     if (Object.keys(studentUpdates).length > 0) {
@@ -391,68 +427,19 @@ export async function PUT(req, { params }) {
       if (updateError) throw updateError;
     }
     
-    // Check if class or section needs to be updated
-    if ((body.class && body.class !== enrollment?.classrooms?.class) || 
-        (body.section && body.section !== enrollment?.classrooms?.section)) {
-      
-      // Get current session
-      const { data: currentSession, error: sessionError } = await supabase
-        .from('sessions')
-        .select('session_id')
-        .order('start_date', { ascending: false })
-        .limit(1)
-        .single();
-      
-      if (sessionError) throw sessionError;
-      
-      // Find or create the classroom for the updated class/section
-      let classroomQuery = supabase
-        .from('classrooms')
-        .select('classroom_id');
-      
-      if (body.class) classroomQuery = classroomQuery.eq('class', body.class);
-      else classroomQuery = classroomQuery.eq('class', enrollment.classrooms.class);
-      
-      if (body.section) classroomQuery = classroomQuery.eq('section', body.section);
-      else classroomQuery = classroomQuery.eq('section', enrollment.classrooms.section);
-
-      if (body.medium) classroomQuery = classroomQuery.eq('medium', body.medium);
-      else classroomQuery = classroomQuery.eq('medium', enrollment.classrooms.medium);
-      
-      classroomQuery = classroomQuery.eq('session_id', currentSession.session_id);
-      
-      const { data: classroom, error: classroomError } = await classroomQuery.single();
-      
-      let classroomId;
-      
-      if (classroomError && classroomError.code === 'PGRST116') {
-        // Classroom doesn't exist, create it
-        const { data: newClassroom, error: createError } = await supabase
-          .from('classrooms')
-          .insert({
-            session_id: currentSession.session_id,
-            class: body.class || enrollment.classrooms.class,
-            section: body.section || enrollment.classrooms.section,
-            medium: body.medium || 'English'
-          })
-          .select('classroom_id')
-          .single();
-        
-        if (createError) throw createError;
-        classroomId = newClassroom.classroom_id;
-      } else if (classroomError) {
-        throw classroomError;
-      } else {
-        classroomId = classroom.classroom_id;
-      }
-      
-      // Update enrollment with new classroom
-      const { error: updateEnrollmentError } = await supabase
-        .from('student_enrollment')
-        .update({ classroom_id: classroomId })
-        .eq('enrollment_id', enrollment.enrollment_id);
-      
-      if (updateEnrollmentError) throw updateEnrollmentError;
+    // Move the enrollment and keep exam rosters in step
+    let transfer = null;
+    if (targetClassroom) {
+      const result = await transferEnrollment({
+        enrollmentId: enrollment.enrollment_id,
+        fromClassroomId: enrollment.classroom_id,
+        toClassroomId: targetClassroom.classroom_id
+      });
+      transfer = {
+        from: enrollment.classrooms,
+        to: targetClassroom,
+        ...result
+      };
     }
     
     // Return success response
@@ -460,7 +447,8 @@ export async function PUT(req, { params }) {
       success: true,
       data: {
         id: studentId,
-        message: 'Student updated successfully'
+        message: 'Student updated successfully',
+        transfer
       },
       timestamp: new Date().toISOString()
     });
@@ -482,7 +470,9 @@ export async function PUT(req, { params }) {
 
 /**
  * DELETE handler for student details endpoint
- * Deletes a student record
+ * Archives the student when they have attendance, marks, fee or promotion
+ * records (status = 'Archived', hidden from class lists); otherwise deletes
+ * the student. Response data.mode is 'archived' or 'deleted'.
  */
 export async function DELETE(req, { params }) {
   // Authenticate the incoming request
@@ -505,47 +495,119 @@ export async function DELETE(req, { params }) {
     // Check if student exists
     const { data: existingStudent, error: checkError } = await supabase
       .from('students')
-      .select('student_id')
+      .select('student_id, auth_id, status')
       .eq('student_id', studentId)
-      .single();
+      .maybeSingle();
     
-    if (checkError || !existingStudent) {
+    if (checkError) throw checkError;
+    if (!existingStudent) {
       return NextResponse.json({ 
         success: false, 
         message: `Student with ID ${studentId} not found`,
         status: 404
       }, { status: 404 });
     }
-    
-    // Delete the student record (this will cascade to enrollments due to foreign key)
-    const { error: deleteError } = await supabase
+    if (existingStudent.status === 'Archived') {
+      return deleteResponse(studentId, 'archived', 'Student is already archived');
+    }
+
+    // Students with attendance, marks, fee payments or promotion history are
+    // archived, not deleted: fee_transaction has no ON DELETE CASCADE, so
+    // deleting them failed, and their records must be kept anyway.
+    if (!(await studentHasHistory(studentId))) {
+      const { error: deleteError } = await supabase
+        .from('students')
+        .delete()
+        .eq('student_id', studentId);
+
+      if (!deleteError) {
+        await deleteUnusedLogin(existingStudent.auth_id);
+        return deleteResponse(studentId, 'deleted', 'Student deleted successfully');
+      }
+      // 23503 = still referenced somewhere we don't check: archive instead
+      if (deleteError.code !== '23503') throw deleteError;
+    }
+
+    const { error: archiveError } = await supabase
       .from('students')
-      .delete()
+      .update({ status: 'Archived' })
       .eq('student_id', studentId);
-    
-    if (deleteError) throw deleteError;
-    
-    // Return success response
-    return NextResponse.json({
-      success: true,
-      data: {
-        id: studentId,
-        message: 'Student deleted successfully'
-      },
-      timestamp: new Date().toISOString()
-    });
+    if (archiveError) throw archiveError;
+
+    return deleteResponse(
+      studentId,
+      'archived',
+      'Student has records (attendance, marks or fees) so they were archived: hidden from class lists, records kept'
+    );
     
   } catch (error) {
     console.error('Admin Student Delete API error:', error);
     
-    // Return a generic error response
     return NextResponse.json(
       { 
         success: false, 
         message: 'Failed to delete student record',
+        error: { code: error?.code, details: error?.message },
         timestamp: new Date().toISOString()
       },
       { status: 500 }
     );
   }
-} 
+}
+
+function deleteResponse(studentId, mode, message) {
+  return NextResponse.json({
+    success: true,
+    data: { id: studentId, mode, message },
+    timestamp: new Date().toISOString()
+  });
+}
+
+/**
+ * True when the student has records that must be kept.
+ * Exam rows count only once marks (or absence) were entered.
+ */
+async function studentHasHistory(studentId) {
+  const { data: enrollments, error } = await supabase
+    .from('student_enrollment')
+    .select('enrollment_id')
+    .eq('student_id', studentId);
+  if (error) throw error;
+  const ids = enrollments.map(e => e.enrollment_id);
+
+  const checks = [
+    supabase.from('promotion_history').select('promotion_id').eq('student_id', studentId).limit(1)
+  ];
+  if (ids.length > 0) {
+    checks.push(
+      supabase.from('attendance').select('attendance_id').in('enrollment_id', ids).limit(1),
+      supabase.from('daily_test_mark').select('test_mark_id').in('enrollment_id', ids).limit(1),
+      supabase.from('exam_summary').select('exam_id').in('enrollment_id', ids).limit(1),
+      supabase.from('fee_transaction').select('transaction_id').in('enrollment_id', ids).limit(1),
+      supabase.from('exam_mark').select('mark_id').in('enrollment_id', ids)
+        .or('marks_obtained.not.is.null,is_absent.eq.true').limit(1)
+    );
+  }
+
+  const results = await Promise.all(checks);
+  for (const { data, error: checkError } of results) {
+    if (checkError) throw checkError;
+    if (data.length > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Remove the login (auth_data) when no other student uses it. Siblings
+ * share the parent's mobile number, so it is kept while any remain.
+ */
+async function deleteUnusedLogin(authId) {
+  if (!authId) return;
+  const { count, error } = await supabase
+    .from('students')
+    .select('student_id', { count: 'exact', head: true })
+    .eq('auth_id', authId);
+  if (error || count > 0) return;
+  const { error: deleteError } = await supabase.from('auth_data').delete().eq('auth_id', authId);
+  if (deleteError) console.error('Failed to delete unused login', deleteError);
+}

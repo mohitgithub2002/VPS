@@ -67,6 +67,18 @@ export async function POST(request, { params }) {
     // Validate request body
     const validatedData = classAssignmentSchema.parse(body);
 
+    // Archived teachers can't be given classes
+    const { data: teacher, error: teacherError } = await supabase
+      .from('teachers')
+      .select('status')
+      .eq('teacher_id', teacherId)
+      .maybeSingle();
+    if (teacherError) throw teacherError;
+    if (!teacher) return formatError('NOT_FOUND', 'Teacher not found');
+    if (teacher.status !== 'Active') {
+      return formatError('TEACHER_ARCHIVED', 'This teacher is archived. Restore the teacher before assigning classes.');
+    }
+
     // Resolve the session: use session_id from body if provided, otherwise active session.
     // This supports assigning classes for any session (current or previous).
     const { sessionId, session: resolvedSession } = await resolveSessionId(

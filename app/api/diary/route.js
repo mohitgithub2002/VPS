@@ -9,6 +9,7 @@
  * Method: GET
  * Query Parameters:
  *   - date (optional): Filter entries by specific date (YYYY-MM-DD format)
+ *   - limit (optional): Most recent N entries to return (default 200, max 500)
  * 
  * Response:
  *   - 200: JSON with diary entries
@@ -40,6 +41,7 @@ export async function GET(req) {
   // Parse URL to extract query parameters
   const url = new URL(req.url);
   const date = url.searchParams.get('date');
+  const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '200', 10) || 200, 1), 500);
   
   try {
     // Build query to fetch both personal entries and broadcast entries
@@ -67,13 +69,20 @@ export async function GET(req) {
       query = query.eq('created_at', date);
     }
     
-    // Sort entries by creation date in ascending order
-    query = query.order('created_at', { ascending: true });
+    // Fetch the most recent entries first. Ordering ascending with no limit
+    // returned the oldest rows and dropped new ones once the 1000-row cap hit.
+    query = query
+      .order('created_at', { ascending: false })
+      .order('entry_id', { ascending: false })
+      .limit(limit);
     
     // Execute the query
-    const { data, error } = await query;
+    const { data: newestFirst, error } = await query;
     
     if (error) throw error;
+
+    // Keep the response in ascending date order, as before
+    const data = newestFirst.reverse();
     
     // Transform database entries into a cleaner response format
     // This provides a consistent API response structure

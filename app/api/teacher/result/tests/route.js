@@ -2,20 +2,7 @@ import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateUser, unauthorized } from '@/lib/auth';
 import { getActiveSessionId } from '@/utils/sessionHelper';
-
-function determineStatus(test, marksCount) {
-  const today = new Date().toISOString().split('T')[0];
-  if (test.is_declared) return 'published';
-  if (marksCount > 0) return 'graded';
-  if (test.test_date <= today) return 'conducted';
-  return 'scheduled';
-}
-
-function calculateAverage(marksArr) {
-  if (!marksArr || marksArr.length === 0) return null;
-  const total = marksArr.reduce((sum, m) => sum + Number(m.marks_obtained), 0);
-  return Number((total / marksArr.length).toFixed(2));
-}
+import { determineStatus, calculateAverage } from '@/utils/dailyTest';
 
 export async function GET(req) {
   const auth = await authenticateUser(req);
@@ -68,15 +55,17 @@ export async function GET(req) {
 
     const testIds = tests.map(t => t.test_id);
 
-    // Fetch marks counts & averages
-    const { data: marks } = await supabase
+    // Fetch marks for these tests only (this used to download the whole
+    // table, capped at 1000 rows, so averages were wrong as well as slow)
+    const { data: marks, error: marksErr } = await supabase
       .from('daily_test_mark')
-      .select('test_id, marks_obtained');
+      .select('test_id, marks_obtained, is_absent')
+      .in('test_id', testIds);
+    if (marksErr) throw marksErr;
 
     // Organise marks per test
     const marksByTest = {};
     (marks || []).forEach(m => {
-      if (!testIds.includes(m.test_id)) return;
       marksByTest[m.test_id] = marksByTest[m.test_id] || [];
       marksByTest[m.test_id].push(m);
     });
@@ -93,11 +82,12 @@ export async function GET(req) {
     }
 
     // Students count
-    const { data: enrollmentCountData } = await supabase
+    // With head: true the count is on the response itself, not on `data`
+    const { count: enrollmentCount } = await supabase
       .from('student_enrollment')
       .select('enrollment_id', { count: 'exact', head: true })
       .eq('classroom_id', classId);
-    const studentsCount = enrollmentCountData?.count ?? 0;
+    const studentsCount = enrollmentCount ?? 0;
 
     // Compose items
     const items = tests.map(test => {
@@ -107,6 +97,7 @@ export async function GET(req) {
       return {
         id: test.test_id,
         title: test.name || `Test #${test.test_id}`,
+        subjectId: test.subject_id,
         subject: subjectNamesMap[test.subject_id] || test.subject_id,
         date: test.test_date,
         maxMarks: Number(test.max_marks),
@@ -180,6 +171,7 @@ export async function POST(req) {
     return NextResponse.json({ success: true, data: {
       id: inserted.test_id,
       title: inserted.name,
+      subjectId: inserted.subject_id,
       subject,
       date: inserted.test_date,
       maxMarks: Number(inserted.max_marks),

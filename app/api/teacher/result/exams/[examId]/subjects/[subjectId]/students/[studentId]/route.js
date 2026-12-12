@@ -1,18 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateUser, unauthorized } from '@/lib/auth';
-
-async function getEnrollmentId(studentId, classroomId) {
-  const { data, error } = await supabase
-    .from('student_enrollment')
-    .select('enrollment_id')
-    .eq('student_id', studentId)
-    .eq('classroom_id', classroomId)
-    .limit(1)
-    .maybeSingle();
-  if (error) throw error;
-  return data?.enrollment_id || null;
-}
+import { findExamEnrollmentId } from '@/utils/examRoster';
 
 export async function PUT(req, { params }) {
   const auth = await authenticateUser(req);
@@ -22,7 +11,7 @@ export async function PUT(req, { params }) {
   }
 
   const teacherId = auth.user.teacherId;
-  const { examId, subjectId, studentId } = params;
+  const { examId, subjectId, studentId } = await params;
   if (!examId || !subjectId || !studentId) {
     return NextResponse.json({ success: false, message: 'Missing path parameters' }, { status: 400 });
   }
@@ -67,10 +56,11 @@ export async function PUT(req, { params }) {
       .maybeSingle();
     if (!tc) return NextResponse.json({ success: false, message: 'You are not assigned to this class' }, { status: 403 });
 
-    // 3. Find enrollment id
-    const enrollmentId = await getEnrollmentId(studentId, exam.classroom_id);
+    // 3. Find the student's enrollment through the exam roster (works even
+    //    if the student has since moved to another section)
+    const enrollmentId = await findExamEnrollmentId(examId, studentId);
     if (!enrollmentId) {
-      return NextResponse.json({ success: false, message: 'Student is not enrolled in this class' }, { status: 404 });
+      return NextResponse.json({ success: false, message: "Student is not in this exam's student list. Ask the admin to add them to the exam." }, { status: 404 });
     }
 
     // 4. Update exam_mark row
@@ -97,7 +87,7 @@ export async function PUT(req, { params }) {
       .select('*');
     if (updateErr) throw updateErr;
     if (!updatedRows || updatedRows.length === 0) {
-      return NextResponse.json({ success: false, message: 'Mark row not found' }, { status: 404 });
+      return NextResponse.json({ success: false, message: 'This subject is not set up for the student in this exam' }, { status: 404 });
     }
     const row = updatedRows[0];
 

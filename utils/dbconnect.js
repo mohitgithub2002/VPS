@@ -8,9 +8,10 @@ async function connectDB() {
       return mongoose.connection;
     }
     
+    // Fail fast instead of hanging ~30s when MongoDB is unreachable.
     await mongoose.connect(MONGODB_URI, {
-      useNewUrlParser: true,
-      useUnifiedTopology: true
+      serverSelectionTimeoutMS: 5000,
+      connectTimeoutMS: 5000
     });
     
     console.log('MongoDB connected successfully');

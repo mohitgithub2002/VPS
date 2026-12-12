@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, after } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateUser, unauthorized } from '@/lib/auth';
 import { createAndSend } from '@/lib/notifications/index.js';
@@ -113,8 +113,8 @@ export async function POST(req) {
       }
     };
 
-    // Run in the background
-    dispatchNotifications();
+    // Run after the response is sent (after() keeps the function alive until done)
+    after(dispatchNotifications);
 
     return NextResponse.json({
       success: true,

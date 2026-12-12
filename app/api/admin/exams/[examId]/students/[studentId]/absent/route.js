@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabaseClient';
 import { authenticateAdmin, unauthorized } from '@/lib/auth';
+import { findExamEnrollmentId } from '@/utils/examRoster';
 
 function ok(body, status = 200) {
   return NextResponse.json({ success: true, ...body, timestamp: new Date().toISOString() }, { status });
@@ -12,7 +13,7 @@ function err(code, message, status = 400, details) {
 export async function PUT(req, { params }) {
   const auth = await authenticateAdmin(req);
   if (!auth.authenticated) return unauthorized();
-  const { examId, studentId } = params || {};
+  const { examId, studentId } = await params;
   if (!examId || !studentId) return err('VALIDATION_ERROR', 'Missing path parameters', 400);
 
   const body = await req.json();
@@ -29,24 +30,21 @@ export async function PUT(req, { params }) {
     if (!exam) return err('EXAM_NOT_FOUND', 'Exam not found', 404);
     
 
-    // Enrollment
-    const { data: enr } = await supabase
-      .from('student_enrollment')
-      .select('enrollment_id')
-      .eq('student_id', studentId)
-      .eq('classroom_id', exam.classroom_id)
-      .maybeSingle();
-    if (!enr) return err('STUDENT_NOT_FOUND', 'Student not found in exam', 404);
-    const enrollmentId = enr.enrollment_id;
+    // Find the student's enrollment through the exam roster (works even if
+    // the student has since moved to another section)
+    const enrollmentId = await findExamEnrollmentId(examId, studentId);
+    if (!enrollmentId) return err('STUDENT_NOT_FOUND', 'Student not found in exam', 404);
 
     // Check if any marks already entered
-    const { data: anyMarks } = await supabase
+    // With head: true the count is on the response itself, not on `data`
+    const { count: marksCount, error: countErr } = await supabase
       .from('exam_mark')
       .select('mark_id', { head: true, count: 'exact' })
       .eq('exam_id', examId)
       .eq('enrollment_id', enrollmentId)
       .not('marks_obtained', 'is', null);
-    if ((anyMarks?.count || 0) > 0) {
+    if (countErr) return err('INTERNAL_ERROR', 'Failed to check existing marks', 500);
+    if ((marksCount || 0) > 0) {
       return err('STUDENT_ALREADY_HAS_MARKS', 'Cannot mark student as absent - marks already submitted', 409);
     }
 

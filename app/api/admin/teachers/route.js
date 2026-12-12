@@ -21,6 +21,9 @@ const classAssignmentSchema = z.object({
   })),
 });
 
+// Never select password hashes into API responses
+const TEACHER_COLUMNS = 'teacher_id, name, email, mobile, subject, address, created_at, status, archived_at, must_change_password';
+
 // Helper function to format response
 const formatResponse = (data, success = true) => {
   return NextResponse.json({
@@ -44,6 +47,7 @@ const formatError = (code, message, fields) => {
 };
 
 // GET /api/admin/teachers - List teachers
+// ?status=Active (default) | Archived | all
 export async function GET(request) {
   // Authenticate the incoming request
   const auth = await authenticateAdmin(request);
@@ -56,6 +60,7 @@ export async function GET(request) {
     // Get query parameters
     const { searchParams } = new URL(request.url);
     const search = searchParams.get('search');
+    const status = searchParams.get('status') || 'Active';
     const page = parseInt(searchParams.get('page') || '1');
     const limit = parseInt(searchParams.get('limit') || '10');
     const offset = (page - 1) * limit;
@@ -63,7 +68,12 @@ export async function GET(request) {
     // Build query
     let query = supabase
       .from('teachers')
-      .select('*', { count: 'exact' });
+      .select(TEACHER_COLUMNS, { count: 'exact' });
+
+    // Archived teachers are hidden unless asked for
+    if (status !== 'all') {
+      query = query.eq('status', status);
+    }
 
     // Apply search filter
     if (search) {
@@ -89,6 +99,7 @@ export async function GET(request) {
       },
     });
   } catch (error) {
+    console.error('Teachers list error:', error);
     return formatError('INTERNAL_ERROR', 'Failed to fetch teachers');
   }
 }
